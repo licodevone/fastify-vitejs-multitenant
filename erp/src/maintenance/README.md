@@ -132,6 +132,8 @@ A controladoria pode filtrar `GET /api/maintenance/part-cost-basis` por `status=
 
 A fila aceita filtros combináveis por `orderId`, `sku` completo e `currency`. Use `nextCursor` como `cursor` para avançar em ordem de registro, com desempate pelo UUID da base. O cursor deve pertencer à mesma filial. O parâmetro `limit` aceita de 1 a 100 registros e o painel exporta a página exibida com os filtros vigentes.
 
+Use `asOf=AAAA-MM-DD` para consultar as bases de custo registradas até o fim da data em UTC. A fila e a exportação aplicam o filtro de situação ao estado reconstruído. Bases com parecer posterior aparecem como pendentes, sem os dados desse parecer. O cursor precisa apontar para uma base visível no corte. O painel histórico oferece somente consulta e download.
+
 ## Prévia contábil de peças
 
 `GET /api/maintenance/orders/:id/part-posting-preview` reúne movimentos e bases aprovadas na mesma leitura consistente. A prévia por SKU exibe quantidades consumidas, estornadas e líquidas, junto à evidência e aos valores inteiros exatos da última base aprovada. Uma base vigente e positiva permite indicar débito de despesa de manutenção e crédito de valor de estoque, com valores iguais na moeda da base. A situação `MAPPING_REQUIRED` pede a definição das contas.

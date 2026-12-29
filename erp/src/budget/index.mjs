@@ -292,6 +292,17 @@ function assertApprovedBudget(report) {
   if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
 }
 
+function validateAmountRange(min, max, errorCode) {
+  for (const bound of [min, max]) {
+    if (bound !== undefined && (typeof bound !== 'string' || !/^(0|[1-9][0-9]{0,29})$/.test(bound) || bound.trim() !== bound)) {
+      fail(400, 'Informe valores inteiros de até 30 dígitos em unidades monetárias mínimas.', errorCode);
+    }
+  }
+  if (min !== undefined && max !== undefined && BigInt(min) > BigInt(max)) {
+    fail(400, 'O valor mínimo deve ser menor ou igual ao máximo.', errorCode);
+  }
+}
+
 export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, {
   exceptionStatus, cursor, limit, expenseDetails, minInvoiceMinor, maxInvoiceMinor,
 } = {}) {
@@ -300,14 +311,7 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, {
   if (exceptionStatus !== undefined && !['MISSING', 'MISMATCH'].includes(exceptionStatus)) {
     fail(400, 'Informe uma situação válida de pendência contábil.', 'INVALID_BUDGET_INVOICE_EXCEPTION_STATUS');
   }
-  for (const bound of [minInvoiceMinor, maxInvoiceMinor]) {
-    if (bound !== undefined && (typeof bound !== 'string' || !/^(0|[1-9][0-9]{0,29})$/.test(bound) || bound.trim() !== bound)) {
-      fail(400, 'Informe valores inteiros de até 30 dígitos em unidades monetárias mínimas.', 'INVALID_BUDGET_INVOICE_EXCEPTION_AMOUNT');
-    }
-  }
-  if (minInvoiceMinor !== undefined && maxInvoiceMinor !== undefined && BigInt(minInvoiceMinor) > BigInt(maxInvoiceMinor)) {
-    fail(400, 'O valor mínimo deve ser menor ou igual ao máximo.', 'INVALID_BUDGET_INVOICE_EXCEPTION_AMOUNT');
-  }
+  validateAmountRange(minInvoiceMinor, maxInvoiceMinor, 'INVALID_BUDGET_INVOICE_EXCEPTION_AMOUNT');
   if (expenseDetails !== undefined && expenseDetails !== '1') {
     fail(400, 'Use expenseDetails=1 para consultar as despesas conferidas.', 'INVALID_BUDGET_EXPENSE_DETAILS');
   }
@@ -415,7 +419,9 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, {
         ...(minInvoiceMinor !== undefined && { minInvoiceMinor }), ...(maxInvoiceMinor !== undefined && { maxInvoiceMinor }) } } : {}) };
 }
 
-async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, sourceStatus, cursor, limit, filteredSummary } = {}) {
+async function readBudgetUsage(db, actor, budgetId, {
+  status, purchaseId, sourceStatus, cursor, limit, filteredSummary, minAmountMinor, maxAmountMinor,
+} = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
   if (status !== undefined && !allocationStatuses.has(status)) {
@@ -430,6 +436,7 @@ async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, source
   if (filteredSummary !== undefined && filteredSummary !== '1') {
     fail(400, 'Use filteredSummary=1 para consultar os totais das alocações filtradas.', 'INVALID_BUDGET_USAGE_FILTERED_SUMMARY');
   }
+  validateAmountRange(minAmountMinor, maxAmountMinor, 'INVALID_BUDGET_USAGE_AMOUNT');
   const size = limit === undefined ? usagePageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > usagePageSize) {
     fail(400, 'Informe um limite entre 1 e 100 revisões.', 'INVALID_BUDGET_USAGE_LIMIT');
@@ -453,6 +460,8 @@ async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, source
       SELECT * FROM usage WHERE ($4::text IS NULL OR status = $4) AND ($8::uuid IS NULL OR purchase_id = $8)
         AND ($9::text IS NULL OR CASE WHEN source_matches IS TRUE THEN 'MATCHED'
           WHEN source_matches IS FALSE THEN 'DIVERGENT' ELSE 'NOT_APPLICABLE' END = $9)
+        AND ($11::numeric IS NULL OR amount_minor >= $11)
+        AND ($12::numeric IS NULL OR amount_minor <= $12)
     ), selected_totals AS (
       SELECT status, count(*)::text AS "allocationCount", sum(amount_minor)::text AS "amountMinor",
         count(*) FILTER (WHERE source_matches IS FALSE)::text AS "mismatchCount"
@@ -469,17 +478,19 @@ async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, source
         ORDER BY detail.purchase_id, detail.revision DESC)
         FROM (SELECT * FROM selected WHERE ($5::uuid IS NULL OR purchase_id > $5 OR (purchase_id = $5 AND revision < $6::integer))
           ORDER BY purchase_id, revision DESC LIMIT $7) detail), '[]'::jsonb) AS allocations,
-      CASE WHEN $8::uuid IS NOT NULL OR $9::text IS NOT NULL OR $10::boolean
+      CASE WHEN $8::uuid IS NOT NULL OR $9::text IS NOT NULL OR $10::boolean OR $11::numeric IS NOT NULL OR $12::numeric IS NOT NULL
         THEN (SELECT count(*)::text FROM selected) END AS "filteredCount",
       CASE WHEN $10::boolean THEN ARRAY(SELECT to_jsonb(selected_totals) FROM selected_totals ORDER BY status) END AS "filteredSummary"
     FROM budget CROSS JOIN totals`, [actor.companyId, actor.branchId, id, status ?? null, afterPurchase ?? null,
-    afterRevision ?? null, size + 1, purchaseId ?? null, sourceStatus ?? null, filteredSummary === '1']);
+    afterRevision ?? null, size + 1, purchaseId ?? null, sourceStatus ?? null, filteredSummary === '1',
+    minAmountMinor ?? null, maxAmountMinor ?? null]);
   assertApprovedBudget(report);
   const { budget, totals } = report;
   const allocations = report.allocations.slice(0, size);
   const truncated = report.allocations.length > size;
   const last = allocations.at(-1);
   const filters = Object.fromEntries(Object.entries({ status, purchaseId: purchaseId?.toLowerCase(), sourceStatus, filteredSummary,
+    minAmountMinor, maxAmountMinor,
     cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size })
     .filter(([, value]) => value !== undefined));
   return { filters, report: { budget, totals, allocations, truncated,

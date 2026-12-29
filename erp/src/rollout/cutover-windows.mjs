@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const timestamp = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 const pageSize = 100;
+const activeWaveStatuses = ['IN_PROGRESS', 'PAUSED'];
 const fields = `evidence.id, evidence.cutover_id AS "cutoverId", evidence.revision, evidence.starts_at AS "startsAt",
   evidence.ends_at AS "endsAt", evidence.communicated_at AS "communicatedAt", evidence.audience,
   evidence.communication_reference AS "communicationReference", evidence.reason, evidence.created_by AS "createdBy",
@@ -46,7 +47,7 @@ async function lockCutover(client, params) {
   const { rows: [wave] } = await client.query(`SELECT id, status, created_by AS "createdBy" FROM erp_rollout_wave
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, params);
   if (!wave) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
-  if (!['IN_PROGRESS', 'PAUSED'].includes(wave.status)) {
+  if (!activeWaveStatuses.includes(wave.status)) {
     fail(409, 'A onda deve estar em andamento ou pausada para registrar ou revisar a janela.', 'CUTOVER_WINDOW_WAVE_STATE');
   }
   const { rows: [cutover] } = await client.query(`SELECT id, clock_timestamp() AS now
@@ -70,7 +71,20 @@ function pageNumber(value, maximum) {
   return number;
 }
 
-async function readCutoverWindows(db, actor, waveId, { status, reference, from, to, limit, beforeRevision } = {}) {
+function windowReviewBlocker(actor, window, waveCreator) {
+  if (window.createdBy === actor.id || waveCreator === actor.id) return 'CUTOVER_WINDOW_SEGREGATION_REQUIRED';
+  return window.status === 'PENDING' ? null : 'CUTOVER_WINDOW_ALREADY_REVIEWED';
+}
+
+function describeReviewAction(actor, window, waveCreator, waveStatus) {
+  let blocker;
+  if (actor.role !== 'rollout_approver') blocker = 'CUTOVER_WINDOW_ACCESS_DENIED';
+  else if (!activeWaveStatuses.includes(waveStatus)) blocker = 'CUTOVER_WINDOW_WAVE_STATE';
+  else blocker = windowReviewBlocker(actor, window, waveCreator);
+  return { allowed: blocker === null, blocker };
+}
+
+async function readCutoverWindows(db, actor, waveId, { status, reference, from, to, limit, beforeRevision, reviewAction } = {}) {
   const keys = scope(actor, waveId);
   if (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status)) {
     fail(400, 'Informe uma situação válida para filtrar as janelas de corte.', 'INVALID_CUTOVER_WINDOW_FILTER_STATUS');
@@ -79,11 +93,14 @@ async function readCutoverWindows(db, actor, waveId, { status, reference, from, 
     fail(400, 'Informe um intervalo válido de datas da janela de corte em UTC.', 'INVALID_CUTOVER_WINDOW_FILTER_DATES');
   }
   const search = reference === undefined ? undefined : requiredText(reference, 'a referência do comunicado', 160);
+  if (reviewAction !== undefined && reviewAction !== '1') {
+    fail(400, 'Use reviewAction=1 para consultar a disponibilidade da revisão.', 'INVALID_CUTOVER_WINDOW_REVIEW_ACTION');
+  }
   const size = limit === undefined ? pageSize : pageNumber(limit, pageSize);
   const before = beforeRevision === undefined ? undefined : pageNumber(beforeRevision, 2147483647);
   const includePage = limit !== undefined || before !== undefined;
   const { rows } = await db.query(`WITH scoped AS (
-      SELECT cutover.id FROM erp_rollout_wave wave
+      SELECT cutover.id, wave.status AS "waveStatus", wave.created_by AS "waveCreator" FROM erp_rollout_wave wave
       LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
       WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
     ), filtered AS (
@@ -97,7 +114,7 @@ async function readCutoverWindows(db, actor, waveId, { status, reference, from, 
     ), page AS (
       SELECT * FROM filtered WHERE ($9::integer IS NULL OR revision < $9) ORDER BY revision DESC LIMIT $4
     )
-    SELECT page.*, effective.id AS "effectiveWindowId",
+    SELECT page.*, scoped."waveStatus", scoped."waveCreator", effective.id AS "effectiveWindowId",
       CASE WHEN $10::boolean THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount"
     FROM scoped LEFT JOIN page ON true
     LEFT JOIN LATERAL (
@@ -108,9 +125,10 @@ async function readCutoverWindows(db, actor, waveId, { status, reference, from, 
     ) effective ON true
     ORDER BY page.revision DESC`, [...keys, size + 1, status ?? null, search ?? null, from ?? null, to ?? null, before ?? null, includePage]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
-  const windows = rows[0].id ? rows.slice(0, size).map(({ effectiveWindowId, filteredCount, ...window }) => window) : [];
+  const windows = rows[0].id ? rows.slice(0, size).map(({ effectiveWindowId, filteredCount, waveCreator, waveStatus, ...window }) =>
+    reviewAction === '1' ? { ...window, reviewAction: describeReviewAction(actor, window, waveCreator, waveStatus) } : window) : [];
   const truncated = rows.length > size;
-  const filters = Object.fromEntries(Object.entries({ status, reference: search, from, to, beforeRevision: before,
+  const filters = Object.fromEntries(Object.entries({ status, reference: search, from, to, beforeRevision: before, reviewAction,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { filters, report: { windows, effectiveWindowId: rows[0].effectiveWindowId, truncated,
     ...(includePage ? { filteredCount: rows[0].filteredCount, nextBeforeRevision: truncated ? windows.at(-1).revision : null } : {}) } };
@@ -160,10 +178,11 @@ export async function reviewCutoverWindow(client, actor, waveId, windowId, paylo
   const { cutoverId, waveCreator } = await lockCutover(client, params);
   const window = await getWindow(client, cutoverId, id);
   if (!window) fail(404, 'Janela de corte não encontrada nesta onda.', 'CUTOVER_WINDOW_NOT_FOUND');
-  if (window.createdBy === actor.id || waveCreator === actor.id) {
-    fail(403, 'A confirmação ou devolução da janela exige revisão independente.', 'CUTOVER_WINDOW_SEGREGATION_REQUIRED');
+  const blocker = windowReviewBlocker(actor, window, waveCreator);
+  if (blocker === 'CUTOVER_WINDOW_SEGREGATION_REQUIRED') {
+    fail(403, 'A confirmação ou devolução da janela exige revisão independente.', blocker);
   }
-  if (window.status !== 'PENDING') fail(409, 'A janela já foi revisada.', 'CUTOVER_WINDOW_ALREADY_REVIEWED');
+  if (blocker) fail(409, 'A janela já foi revisada.', blocker);
   await client.query(`INSERT INTO erp_rollout_cutover_window_review (window_id, status, reason, reviewed_by)
     VALUES ($1,$2,$3,$4)`, [id, decision === 'confirm' ? 'CONFIRMED' : 'RETURNED', reviewReason, actor.id]);
   return getWindow(client, cutoverId, id);

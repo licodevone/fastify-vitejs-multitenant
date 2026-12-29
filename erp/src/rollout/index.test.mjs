@@ -900,11 +900,32 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(first.cutoverId, cutover.id);
       assert.equal(first.startsAt.toISOString(), '2025-11-21T01:00:00.000Z');
       assert.equal(first.status, 'PENDING');
+      const actionQuery = { status: 'PENDING', reviewAction: '1', limit: 1 };
+      const eligible = await listCutoverWindows(db, approver, id, actionQuery);
+      assert.deepEqual(eligible.windows[0].reviewAction, { allowed: true, blocker: null });
+      assert.deepEqual(await exportCutoverWindows(db, approver, id, actionQuery),
+        { schemaVersion: 1, waveId: id, filters: actionQuery, ...eligible });
+      const plannerView = await listCutoverWindows(db, planner, id, actionQuery);
+      assert.deepEqual(plannerView.windows[0].reviewAction, { allowed: false, blocker: 'CUTOVER_WINDOW_ACCESS_DENIED' });
+      const authorView = await listCutoverWindows(db, { ...approver, id: planner.id }, id, actionQuery);
+      assert.deepEqual(authorView.windows[0].reviewAction, { allowed: false, blocker: 'CUTOVER_WINDOW_SEGREGATION_REQUIRED' });
+      await transaction(db, async client => {
+        await client.query('SAVEPOINT inactive_window');
+        await client.query("UPDATE erp_rollout_wave SET status = 'CONCLUDED' WHERE id = $1", [id]);
+        const inactive = await listCutoverWindows(client, approver, id, actionQuery);
+        assert.deepEqual(inactive.windows[0].reviewAction, { allowed: false, blocker: 'CUTOVER_WINDOW_WAVE_STATE' });
+        await client.query('ROLLBACK TO SAVEPOINT inactive_window');
+      });
+      await assert.rejects(listCutoverWindows(db, approver, id, { reviewAction: '0' }),
+        { code: 'INVALID_CUTOVER_WINDOW_REVIEW_ACTION' });
+      await assert.rejects(listCutoverWindows(db, external, id, actionQuery), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(reviewWindow(first.id, 'confirm', { ...approver, id: planner.id }), { code: 'CUTOVER_WINDOW_SEGREGATION_REQUIRED' });
       await assert.rejects(reviewWindow(first.id, 'confirm', { ...approver, branchId: 'other' }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const windowReviews = await Promise.allSettled([reviewWindow(first.id), reviewWindow(first.id)]);
       assert.equal(windowReviews.find(result => result.status === 'fulfilled').value.status, 'CONFIRMED');
       assert.equal(windowReviews.find(result => result.status === 'rejected').reason.code, 'CUTOVER_WINDOW_ALREADY_REVIEWED');
+      const reviewedView = await listCutoverWindows(db, approver, id, { reviewAction: '1' });
+      assert.deepEqual(reviewedView.windows[0].reviewAction, { allowed: false, blocker: 'CUTOVER_WINDOW_ALREADY_REVIEWED' });
       const second = await recordWindow({ communicationReference: 'AVISO-2' });
       assert.equal((await listCutoverWindows(db, planner, id)).effectiveWindowId, first.id);
       const reviewSelection = { evidenceReview: '1', severeLimit: '1' };

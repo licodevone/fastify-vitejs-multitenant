@@ -3285,6 +3285,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${costQueuePath}/export?${basisNextQuery}`, controller), {
     schemaVersion: 1, filters: { ...basisQueueScope, cursor: costBasisId, limit: 1 }, ...basisNextPage,
   });
+  const basisCutoff = approvedPartCost.json().entry.reviewedAt.slice(0, 10);
+  const basisCutoffQuery = `status=APPROVED&asOf=${basisCutoff}`;
+  const basisAtCutoff = await get(`${costQueuePath}?${basisCutoffQuery}`, controller);
+  assert.equal(basisAtCutoff.asOf, basisCutoff);
+  assert.ok(basisAtCutoff.entries.some(row => row.id === costBasisId && row.status === 'APPROVED'));
+  assert.deepEqual(await get(`${costQueuePath}/export?${basisCutoffQuery}`, controller),
+    { schemaVersion: 1, filters: { status: 'APPROVED', asOf: basisCutoff }, ...basisAtCutoff });
   assert.equal((await get(`${costQueuePath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_BASIS_INVALID_STATUS');
   await get(`${costQueuePath}?status=ALL`, warehouse, 403);
   assert.equal((await get(partCostBasisPath, technician)).entries.find(row => row.id === costBasisId).basisStatus, 'CURRENT');
@@ -5420,6 +5427,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const committedBudgetUsage = await get(`${budgetUsagePath}?${budgetUsageFilter}`, budgetApprover);
   assert.deepEqual(committedBudgetUsage.allocations.map(row => row.status), ['COMMITTED']);
   assert.deepEqual(committedBudgetUsage.totals, budgetUsage.totals);
+  const committedAmount = committedBudgetUsage.allocations[0].amountMinor;
+  const budgetAmountQuery = `${budgetUsageFilter}&minAmountMinor=${committedAmount}&maxAmountMinor=${committedAmount}`;
+  const budgetAmountPage = await get(`${budgetUsagePath}?${budgetAmountQuery}`, budgetApprover);
+  assert.deepEqual(budgetAmountPage.allocations, committedBudgetUsage.allocations);
+  assert.deepEqual(budgetAmountPage.totals, budgetUsage.totals);
+  assert.deepEqual((await get(`${budgetUsageExportPath}?${budgetAmountQuery}`, budgetApprover)).allocations, budgetAmountPage.allocations);
   const budgetPurchaseId = committedBudgetUsage.allocations[0].purchaseId;
   const budgetSourceStatus = committedBudgetUsage.allocations[0].sourceMatches ? 'MATCHED' : 'DIVERGENT';
   const budgetSourceQuery = new URLSearchParams({ status: 'COMMITTED', purchaseId: budgetPurchaseId, sourceStatus: budgetSourceStatus, limit: '1' });
@@ -8206,10 +8219,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(publishedWindow.statusCode, 201, publishedWindow.payload);
   const windowId = publishedWindow.json().window.id;
+  const windowActionPath = `${windowPath}?reviewAction=1`;
+  const availableWindowAction = await get(windowActionPath, rolloutApprover);
+  assert.deepEqual(availableWindowAction.windows[0].reviewAction, { allowed: true, blocker: null });
+  assert.equal((await get(windowActionPath, rolloutPlanner)).windows[0].reviewAction.blocker, 'CUTOVER_WINDOW_ACCESS_DENIED');
+  assert.deepEqual((await get(`${windowPath}/export?reviewAction=1`, rolloutApprover)).windows, availableWindowAction.windows);
   const confirmedWindow = await post(rolloutApprover, `${windowPath}/${windowId}/review`, {
     decision: 'confirm', reason: 'A janela e a comunicação foram conferidas',
   });
   assert.equal(confirmedWindow.statusCode, 200, confirmedWindow.payload);
+  assert.equal((await get(windowActionPath, rolloutApprover)).windows[0].reviewAction.blocker, 'CUTOVER_WINDOW_ALREADY_REVIEWED');
   const windowRegistry = await get(windowPath, rolloutPlanner);
   assert.equal(windowRegistry.effectiveWindowId, windowId);
   assert.equal(windowRegistry.windows[0].startsAt, '2026-12-20T23:00:00.000Z');

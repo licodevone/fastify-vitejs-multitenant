@@ -498,6 +498,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Fiscal. A fila de publicações de teste mostra os totais por situação de todo o recorte, inclusive em consulta histórica.
 - Acessos. A fila e o dossiê informam se o perfil pode registrar a evidência externa de retirada e apontam o primeiro bloqueio.
 
+- Implantação. A consulta de janelas de corte explica se o perfil pode confirmar ou devolver cada versão.
+- Controladoria. A execução orçamentária filtra alocações por faixa de valor sem alterar os totais integrais da dotação.
+- Manutenção. A fila de bases de custo de peças reconstitui o estado e o parecer disponíveis no fim da data de corte em UTC.
+- Operação técnica. As contagens de cobertura abrem o detalhamento da fonte e da situação selecionadas no painel e no download.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

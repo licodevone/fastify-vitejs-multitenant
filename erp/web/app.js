@@ -3318,11 +3318,24 @@ function renderIntegrationAlertCoverage() {
     output.textContent = "Consultando cobertura…";
     download.hidden = true;
     const { from, to, calendar, sources, detail, daily, dailySource } = await api(`${path}${query}`);
+    function sourceCount(row, key, status, accessibleLabel) {
+      if (row[key] === "0") return row[key];
+      const params = new URLSearchParams({ detailSource: row.source, detailStatus: status, detailLifecycle: "1", detailTiming: "1" });
+      if (calendar) {
+        params.set("from", calendar.from);
+        params.set("to", calendar.to);
+      }
+      const count = button(row[key], () => void consultCoverage(params), "secondary");
+      count.setAttribute("aria-label", `${accessibleLabel}: ${row[key]} · ${labels[row.source] ?? row.source}`);
+      return count;
+    }
     const range = calendar ? `${calendar.from} a ${calendar.to} · ${calendar.timeZone}`
       : `${activityDate(from)} a ${activityDate(to)}`;
     output.replaceChildren(element("p", range),
       makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
-        sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
+        sources.map(row => [labels[row.source] ?? row.source, row.eligible,
+          sourceCount(row, "materialized", "MATERIALIZED", "Consultar evidências com alerta registrado"),
+          sourceCount(row, "pending", "PENDING", "Consultar evidências que aguardam alerta")])));
     if (daily) {
       output.append(element("h4", dailySource ? `Cobertura diária · ${labels[dailySource]}` : "Cobertura diária da filial"),
         makeTable(["Dia da evidência", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta", "Evidências"],
@@ -3385,6 +3398,7 @@ function renderIntegrationAlertCoverage() {
     consult.disabled = true;
     try {
       await loadCoverage(params.size ? `?${params}` : "");
+      for (const [name] of new FormData(controls)) controls.elements.namedItem(name).value = params.get(name) ?? "";
     } catch (error) { output.textContent = error.message; }
     finally { consult.disabled = false; }
   }

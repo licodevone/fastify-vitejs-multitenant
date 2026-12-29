@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 
@@ -6,9 +7,10 @@ const readers = ['maintenance_planner', 'maintenance_technician', 'controller'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const pageSize = 100;
 const queueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED', 'ALL']);
-const columns = `id, order_id AS "orderId", sku, currency, net_quantity::text AS "netQuantity",
+const basisColumns = `id, order_id AS "orderId", sku, currency, net_quantity::text AS "netQuantity",
   unit_cost_minor::text AS "unitCostMinor", cost_minor::text AS "costMinor",
-  evidence_reference AS "evidenceReference", reason, status, created_by AS "createdBy", created_at AS "createdAt",
+  evidence_reference AS "evidenceReference", reason, created_by AS "createdBy", created_at AS "createdAt"`;
+const columns = `${basisColumns}, status,
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 const scoped = 'company_id = $1 AND branch_id = $2 AND order_id = $3';
 
@@ -68,7 +70,7 @@ export async function listMaintenancePartCostBasis(db, actor, orderId) {
     truncated: rows.length > pageSize, eligibleRows };
 }
 
-async function readMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING', orderId, sku, currency, cursor, limit } = {}) {
+async function readMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING', orderId, sku, currency, cursor, limit, asOf } = {}) {
   const keys = scope(actor, ['controller']);
   if (!queueStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a fila de bases de custo.', 'MAINTENANCE_PART_BASIS_INVALID_STATUS');
@@ -88,11 +90,23 @@ async function readMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING'
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite entre 1 e 100 bases de custo.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_LIMIT');
   }
+  const historical = asOf !== undefined;
+  if (historical && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CUTOFF');
+  }
+  const cutoff = "(($9::date + 1)::timestamp AT TIME ZONE 'UTC')";
+  const visibleStatus = historical ? `CASE WHEN reviewed_at >= ${cutoff} THEN 'PENDING' ELSE status END` : 'status';
+  const visibleColumns = historical ? `${basisColumns}, ${visibleStatus} AS status,
+    CASE WHEN reviewed_at < ${cutoff} THEN reviewed_by END AS "reviewedBy",
+    CASE WHEN reviewed_at < ${cutoff} THEN reviewed_at END AS "reviewedAt",
+    CASE WHEN reviewed_at < ${cutoff} THEN review_reason END AS "reviewReason"` : columns;
   const { rows } = await db.query(`WITH anchor AS (
       SELECT created_at, id FROM erp_maintenance_part_cost_basis WHERE company_id = $1 AND branch_id = $2 AND id = $8
+        ${historical ? `AND created_at < ${cutoff}` : ''}
     ), page AS (
-      SELECT ${columns} FROM erp_maintenance_part_cost_basis WHERE company_id = $1 AND branch_id = $2
-        AND ($3 = 'ALL' OR status = $3) AND ($5::uuid IS NULL OR order_id = $5)
+      SELECT ${visibleColumns} FROM erp_maintenance_part_cost_basis WHERE company_id = $1 AND branch_id = $2
+        ${historical ? `AND created_at < ${cutoff}` : ''}
+        AND ($3 = 'ALL' OR (${visibleStatus}) = $3) AND ($5::uuid IS NULL OR order_id = $5)
         AND ($6::text IS NULL OR sku = $6) AND ($7::text IS NULL OR currency = $7)
         AND ($8::uuid IS NULL OR (created_at, id) > (SELECT created_at, id FROM anchor))
       ORDER BY created_at, id LIMIT $4
@@ -100,7 +114,7 @@ async function readMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING'
     SELECT page.*, validation."cursorFound" FROM (
       SELECT $8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound"
     ) validation LEFT JOIN page ON true ORDER BY page."createdAt", page.id`,
-  [...keys, status, size + 1, orderId ?? null, product ?? null, currencyCode || null, cursor ?? null]);
+  [...keys, status, size + 1, orderId ?? null, product ?? null, currencyCode || null, cursor ?? null, ...(historical ? [asOf] : [])]);
   if (!rows[0].cursorFound) {
     fail(400, 'Use um cursor de base de custo da filial.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CURSOR');
   }
@@ -108,9 +122,10 @@ async function readMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING'
   const truncated = rows.length > size;
   const filters = { status, ...Object.fromEntries(Object.entries({
     orderId: orderId?.toLowerCase(), sku: product, currency: currencyCode || undefined,
-    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size,
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, asOf,
   }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { entries, truncated, ...(truncated ? { nextCursor: entries.at(-1).id } : {}) } };
+  return { filters, report: { entries, truncated, ...(truncated ? { nextCursor: entries.at(-1).id } : {}),
+    ...(historical ? { asOf } : {}) } };
 }
 
 export async function listMaintenancePartCostBasisQueue(db, actor, selection) {

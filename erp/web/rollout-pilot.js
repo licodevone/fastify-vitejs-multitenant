@@ -979,7 +979,7 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, field
   const active = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   try {
-    const firstPage = new URLSearchParams({ limit: '100' });
+    const firstPage = new URLSearchParams({ limit: '100', reviewAction: '1' });
     const initial = await api(`${path}?${firstPage}`);
     if (active && actor.role === 'rollout_planner' && !initial.windows.some(row => row.status === 'PENDING')) {
       const timestamp = (name, label) => ({ name, label, options: { placeholder: '2026-12-20T20:00:00-03:00', maxLength: 35 } });
@@ -1005,9 +1005,13 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, field
     function show({ windows, effectiveWindowId, filteredCount, nextBeforeRevision }, params) {
       const rows = windows.map(row => {
         const controls = element('div', undefined, 'filter');
-        if (active && row.status === 'PENDING' && actor.role === 'rollout_approver' && row.createdBy !== actor.id) {
+        if (row.reviewAction?.allowed) {
           for (const [decision, label] of [['confirm', 'Confirmar'], ['return', 'Devolver']]) controls.append(button(label,
             () => openOperationalForm(`${label} janela`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision })));
+        } else if (row.status === 'PENDING' && row.reviewAction?.blocker === 'CUTOVER_WINDOW_SEGREGATION_REQUIRED') {
+          controls.append(element('p', 'A janela exige uma pessoa diferente dos autores da onda e da janela.'));
+        } else if (row.status === 'PENDING' && row.reviewAction?.blocker === 'CUTOVER_WINDOW_WAVE_STATE') {
+          controls.append(element('p', 'A revisão exige uma onda em andamento ou pausada.'));
         }
         return [row.revision, ...[row.startsAt, row.endsAt, row.communicatedAt].map(value => dateTime.format(new Date(value))), row.audience,
           row.communicationReference, row.id === effectiveWindowId ? 'Confirmada e vigente' : labels[row.status], row.reviewReason ?? row.reason, controls];
@@ -1045,6 +1049,7 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, field
       event.preventDefault();
       const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       params.set('limit', firstPage.get('limit'));
+      params.set('reviewAction', firstPage.get('reviewAction'));
       void load(params);
     });
     show(initial, firstPage);

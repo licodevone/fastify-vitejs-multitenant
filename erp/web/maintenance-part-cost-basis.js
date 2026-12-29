@@ -4,11 +4,11 @@ const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 4
 const number = new Intl.NumberFormat('pt-BR');
 const pathFor = orderId => `/api/maintenance/orders/${encodeURIComponent(orderId)}/part-cost-basis`;
 
-function renderEntries(entries, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+function renderEntries(entries, { actor, element, button, makeTable, openOperationalForm, activityDate }, historical) {
   if (!entries.length) return element('p', 'Nenhuma base de custo registrada neste recorte.');
   return makeTable(['Ordem', 'SKU', 'Quantidade apurada', 'Moeda', 'Custo unitário', 'Custo total', 'Evidência', 'Revisão', 'Vigência', 'Ações'], entries.map(row => {
     const actions = element('div', undefined, 'filter');
-    if (actor.role === 'controller' && row.status === 'PENDING' && row.createdBy !== actor.id) {
+    if (!historical && actor.role === 'controller' && row.status === 'PENDING' && row.createdBy !== actor.id) {
       const decisions = row.basisStatus && row.basisStatus !== 'CURRENT' ? [['reject', 'Rejeitar']]
         : [['approve', 'Aprovar'], ['reject', 'Rejeitar']];
       for (const [decision, label] of decisions) actions.append(button(label, () => openOperationalForm(
@@ -39,7 +39,7 @@ function renderPanel(order, options) {
     output.textContent = 'Consultando bases de custo…';
     try {
       const query = order ? '' : `?${params}`;
-      const { entries, truncated, nextCursor, eligibleRows = [] } = await api(path + query);
+      const { entries, truncated, nextCursor, asOf, eligibleRows = [] } = await api(path + query);
       activeQuery = params;
       output.replaceChildren();
       if (actor.role === 'maintenance_planner' && eligibleRows.length) output.append(button('Propor base de custo', () => openOperationalForm(
@@ -49,7 +49,8 @@ function renderPanel(order, options) {
           { name: 'unitCostMinor', label: 'Custo unitário em unidades monetárias mínimas', options: { inputMode: 'numeric', maxLength: 26 } },
           { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } }, reason,
         ], 'A proposta congela a quantidade líquida conciliada da ordem concluída.')));
-      output.append(renderEntries(entries, options));
+      if (asOf) output.append(element('p', `Consulta somente leitura ao fim de ${asOf} (UTC).`));
+      output.append(renderEntries(entries, options, Boolean(asOf)));
       if (entries.length) output.append(element('p', 'Os valores estão em unidades monetárias mínimas e servem à apuração interna.'));
       if (order && truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
       if (!order) {
@@ -79,7 +80,8 @@ function renderPanel(order, options) {
     filters.append(options.field('status', 'Situação da base de custo', { choices: [...Object.entries(states), ['ALL', 'Todas']] }),
       options.field('orderId', 'UUID da ordem', { optional: true, maxLength: 36 }),
       options.field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
-      options.field('currency', 'Moeda', { optional: true, maxLength: 3 }), submit);
+      options.field('currency', 'Moeda', { optional: true, maxLength: 3 }),
+      options.field('asOf', 'Data de corte em UTC', { type: 'date', optional: true }), submit);
     filters.addEventListener('submit', async event => {
       event.preventDefault();
       if (loading) return;

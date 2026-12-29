@@ -1213,6 +1213,47 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       assert.deepEqual(historicalTail.reversals.map(row => [row.id, row.status]), [[beforeId, 'REJECTED']]);
       await assert.rejects(listMaintenancePartReversals(probe, controller, undefined, { ...historicalSelection, cursor: nextDate.nextCursor }),
         { code: 'INVALID_MAINTENANCE_PART_REVERSAL_CURSOR' });
+      const [earlyBasis, lateBasis, futureBasis] = Array.from({ length: 3 }, () => randomUUID());
+      async function insertBasis(id, quantity, date) {
+        await probe.query(`INSERT INTO erp_maintenance_part_cost_basis
+          (id, company_id, branch_id, order_id, sku, currency, net_quantity, unit_cost_minor, evidence_reference, reason, created_by, created_at)
+          VALUES ($1, 'a', 'sp', $2, $3, 'BRL', $4, 7, 'CUSTO-HISTORICO', 'Proposta de teste', $5, $6)`,
+        [id, active.id, item.sku, quantity, planner.id, date]);
+      }
+      async function decideBasis(id, status, date) {
+        await probe.query(`UPDATE erp_maintenance_part_cost_basis SET status = $2, reviewed_by = $3,
+          reviewed_at = $4, review_reason = 'Parecer de teste' WHERE id = $1`, [id, status, controller.id, date]);
+      }
+      await insertBasis(earlyBasis, '8', '2025-02-01T20:00:00Z');
+      await decideBasis(earlyBasis, 'APPROVED', '2025-02-01T23:59:59.999999Z');
+      await insertBasis(lateBasis, '9', '2025-02-01T23:59:59.999999Z');
+      await decideBasis(lateBasis, 'REJECTED', '2025-02-02T00:00:00Z');
+      await insertBasis(futureBasis, '10', '2025-02-02T00:00:00Z');
+      const basisCut = { ...historicalSelection, status: 'ALL' };
+      const historicalBasisPage = await listMaintenancePartCostBasisQueue(probe, controller, basisCut);
+      assert.equal(historicalBasisPage.asOf, basisCut.asOf);
+      assert.equal(historicalBasisPage.nextCursor, earlyBasis);
+      assert.deepEqual(historicalBasisPage.entries.map(row => [row.id, row.status, row.reviewedBy, row.costMinor]),
+        [[earlyBasis, 'APPROVED', controller.id, '56']]);
+      const nextBasisCut = { ...basisCut, cursor: earlyBasis };
+      const historicalTailBasis = await listMaintenancePartCostBasisQueue(probe, controller, nextBasisCut);
+      assert.equal(historicalTailBasis.truncated, false);
+      assert.deepEqual(historicalTailBasis.entries.map(row => [row.id, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
+        [[lateBasis, 'PENDING', null, null, null]]);
+      assert.deepEqual(await exportMaintenancePartCostBasisQueue(probe, controller, nextBasisCut), {
+        schemaVersion: 1, filters: { ...nextBasisCut, limit: 1 }, ...historicalTailBasis,
+      });
+      const pendingBasisCut = { ...basisCut, status: 'PENDING' };
+      assert.deepEqual(await listMaintenancePartCostBasisQueue(probe, controller, pendingBasisCut), historicalTailBasis);
+      assert.deepEqual((await listMaintenancePartCostBasisQueue(probe, controller, {
+        ...basisCut, asOf: '2025-02-02', status: 'REJECTED',
+      })).entries.map(row => [row.id, row.reviewedBy]), [[lateBasis, controller.id]]);
+      assert.deepEqual(await listMaintenancePartCostBasisQueue(probe, { ...controller, branchId: 'mg' }, basisCut),
+        { asOf: basisCut.asOf, entries: [], truncated: false });
+      await assert.rejects(listMaintenancePartCostBasisQueue(probe, controller, { ...basisCut, cursor: futureBasis }),
+        { code: 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CURSOR' });
+      await assert.rejects(listMaintenancePartCostBasisQueue(probe, controller, { asOf: '2025-02-29' }),
+        { code: 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CUTOFF' });
       await probe.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
         SELECT 'a', 'sp', $1, 'maintenance_part_reversal', $2, 1, 0 FROM generate_series(1, 20)`, [item.sku, last.id]);
       const { rows: [divergent] } = await getMaintenancePartCostEvidence(probe, controller, active.id);

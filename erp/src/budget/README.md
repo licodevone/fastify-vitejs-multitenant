@@ -34,6 +34,8 @@ A conferência filtra as revisões por `status` (`RESERVED`, `COMMITTED` ou `REL
 
 Os filtros `purchaseId` e `sourceStatus` selecionam o UUID da compra e a situação de seu vínculo com a dotação (`MATCHED`, `DIVERGENT` ou `NOT_APPLICABLE`). Com qualquer um deles, `filteredCount` conta as revisões do recorte antes do cursor. Os valores acumulados continuam abrangendo toda a dotação.
 
+`minAmountMinor` e `maxAmountMinor` filtram o valor original alocado à revisão, inclusive nos limites. Informe inteiros não negativos em texto de até 30 dígitos, em unidades monetárias mínimas. No painel e na exportação, os filtros podem ser combinados com situação, compra e vínculo de origem. A contagem e o resumo do recorte são apurados antes da paginação.
+
 Use `filteredSummary=1` para resumir as alocações do recorte por situação, com quantidade de revisões, valor alocado e quantidade de vínculos divergentes. As contagens e os valores são textos decimais exatos. O painel e a exportação aplicam os filtros antes da paginação e preservam os totais de toda a dotação.
 
 ## Dossiê da alocação por revisão da compra

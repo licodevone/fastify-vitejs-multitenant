@@ -210,7 +210,11 @@ function renderBudgetUsage(output, { budget, totals, allocations, nextCursor, fi
     field("purchaseId", "UUID da compra", { optional: true, maxLength: 36, value: params.get("purchaseId") ?? "" }),
     field("sourceStatus", "Vínculo de origem", { optional: true, value: params.get("sourceStatus") ?? "", choices: [
       ["", "Todos"], ["MATCHED", "Conferido"], ["DIVERGENT", "Divergente"], ["NOT_APPLICABLE", "Não se aplica"],
-    ] }), search);
+    ] }),
+    field("minAmountMinor", "Valor mínimo alocado (unidades monetárias mínimas)",
+      { optional: true, inputMode: "numeric", maxLength: 30, value: params.get("minAmountMinor") ?? "" }),
+    field("maxAmountMinor", "Valor máximo alocado (unidades monetárias mínimas)",
+      { optional: true, inputMode: "numeric", maxLength: 30, value: params.get("maxAmountMinor") ?? "" }), search);
   form.addEventListener("submit", event => {
     event.preventDefault();
     const selected = new URLSearchParams(params);
@@ -220,7 +224,7 @@ function renderBudgetUsage(output, { budget, totals, allocations, nextCursor, fi
       if (value) selected.set(key, value);
       else selected.delete(key);
     }
-    if (['status', 'purchaseId', 'sourceStatus'].some(key => selected.has(key))) selected.set('filteredSummary', '1');
+    if (["status", "purchaseId", "sourceStatus", "minAmountMinor", "maxAmountMinor"].some(key => selected.has(key))) selected.set('filteredSummary', '1');
     else selected.delete('filteredSummary');
     void load(selected);
   });

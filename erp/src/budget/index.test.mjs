@@ -307,6 +307,19 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(released.totals.mismatchCount, 0);
   assert.equal(released.totals.releasedMinor, '160');
   assert.equal(released.totals.invoicedMinor, '0');
+  const exactAllocation = { minAmountMinor: '30', maxAmountMinor: '30', status: 'RELEASED', limit: 1, filteredSummary: '1' };
+  const exactPage = await getBudgetUsage(db, manager, draft.id, exactAllocation);
+  assert.deepEqual(exactPage.allocations.map(row => [row.purchaseId, row.revision, row.amountMinor]), [[winner.id, 2, '30']]);
+  assert.equal(exactPage.filteredCount, '1');
+  assert.equal(exactPage.truncated, false);
+  assert.deepEqual(exactPage.totals, released.totals);
+  assert.deepEqual(exactPage.filteredSummary, [{ status: 'RELEASED', allocationCount: '1', amountMinor: '30', mismatchCount: '0' }]);
+  assert.deepEqual(await exportBudgetUsage(db, manager, draft.id, exactAllocation), { schemaVersion: 1, filters: exactAllocation, ...exactPage });
+  assert.equal((await getBudgetUsage(db, manager, draft.id, { maxAmountMinor: '29' })).filteredCount, '0');
+  for (const selection of [{ minAmountMinor: 1 }, { minAmountMinor: '01' }, { maxAmountMinor: '1e2' },
+    { maxAmountMinor: '-1' }, { minAmountMinor: '2', maxAmountMinor: '1' }]) {
+    await assert.rejects(getBudgetUsage(null, manager, draft.id, selection), { code: 'INVALID_BUDGET_USAGE_AMOUNT' });
+  }
   const releasedDossier = await dossier();
   assert.equal(releasedDossier.allocation.sourceMatches, null);
   assert.equal(releasedDossier.allocation.committedBy, requester.id);
@@ -340,7 +353,8 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.deepEqual(await exportBudgetUsage(db, manager, largeBudget.id, pageSelection), {
     schemaVersion: 1, filters: { ...pageSelection, limit: 1 }, ...lastPage,
   });
-  const summarySelection = { status: 'RELEASED', limit: '1', filteredSummary: '1', sourceStatus: 'NOT_APPLICABLE' };
+  const summarySelection = { status: 'RELEASED', limit: '1', filteredSummary: '1', sourceStatus: 'NOT_APPLICABLE',
+    minAmountMinor: String(large), maxAmountMinor: String(large) };
   const firstSummaryPage = await getBudgetUsage(db, manager, largeBudget.id, summarySelection);
   assert.equal(firstSummaryPage.filteredCount, '101');
   assert.deepEqual(firstSummaryPage.filteredSummary, [{ status: 'RELEASED', allocationCount: '101',

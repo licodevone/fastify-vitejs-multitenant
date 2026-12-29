@@ -65,6 +65,8 @@ Um aprovador independente do autor da janela e da onda pode confirmar ou devolve
 
 A consulta e o JSON aceitam filtros por situação (`status=PENDING|CONFIRMED|RETURNED`), trecho literal da referência do comunicado (`reference`) e datas da janela em UTC (`from` e `to`, em `AAAA-MM-DD`). A data inicial e a final são inclusivas no calendário. Uma janela entra no recorte quando ocupa parte do intervalo. `effectiveWindowId` sempre aponta para a janela vigente da onda, inclusive quando ela está fora do recorte.
 
+Use `reviewAction=1` na consulta ou no download para incluir `reviewAction.allowed` e `reviewAction.blocker` por janela. O diagnóstico aplica o perfil, o estado da onda, a independência em relação aos autores da onda e da janela e a existência de parecer. O painel usa esse diagnóstico para oferecer confirmação ou devolução. O comando revalida as condições dentro da transação.
+
 Envie `limit` de 1 a 100 para consultar uma página e receber `filteredCount`, o total do recorte antes do cursor. Quando `nextBeforeRevision` tiver valor, envie esse valor em `beforeRevision` com os mesmos filtros para avançar para as revisões anteriores. O painel permite voltar à primeira página e baixar em JSON a página consultada com seus filtros e o total do recorte.
 
 ## Suporte após o corte
