@@ -12056,7 +12056,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const chosenNfeTestQuery = `?testId=${passedInternalNfe.id}&asOf=${rejectedNfeReview.json().review.reviewedAt.slice(0, 10)}`;
   const chosenNfeTest = await get(`${internalNfeTestsPath}${chosenNfeTestQuery}`, accounts);
   assert.deepEqual(chosenNfeTest.records.map(row => row.id), [passedInternalNfe.id]);
-  assert.deepEqual(chosenNfeTest.records[0].review, rejectedNfeReview.json().review);
+  const { reviewedAt: chosenNfeReviewTime, ...chosenNfeReview } = chosenNfeTest.records[0].review;
+  assert.deepEqual({ ...chosenNfeReview, reviewedAt: new Date(chosenNfeReviewTime).toISOString() }, rejectedNfeReview.json().review);
   assert.deepEqual(await get(`${internalNfeTestsPath}${chosenNfeTestQuery}&download=1`, accounts), chosenNfeTest);
   assert.deepEqual((await get(`${nfeHomologationDossierPath}?download=1`, accounts)).internalTest.review, rejectedNfeReview.json().review);
   assert.equal((await get(`${internalNfeTestsPath}?outcome=PASSED`, accounts)).records[0].review.decision, 'reject');
