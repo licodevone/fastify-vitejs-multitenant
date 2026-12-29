@@ -15,7 +15,7 @@ export function renderMilestoneAcceptance(project, milestone, { actor, api, elem
     loading = true;
     output.textContent = 'Consultando aceite…';
     try {
-      const { status, requests, eligibleMeasurements, truncated } = await api(path);
+      const { status, requests, eligibleMeasurements, truncated } = await api(`${path}?reviewAction=1`);
       overview.textContent = labels[status];
       output.replaceChildren();
       if (actor.role === 'project_manager' && status === 'OPEN') {
@@ -37,11 +37,16 @@ export function renderMilestoneAcceptance(project, milestone, { actor, api, elem
         const actions = element('div', undefined, 'filter');
         const dossier = element('a', 'Baixar dossiê do aceite em JSON', 'secondary');
         const requestPath = `${path}/${encodeURIComponent(request.id)}`;
-        dossier.href = `${requestPath}/export`;
+        dossier.href = `${requestPath}/export?reviewAction=1`;
         actions.append(dossier);
-        if (actor.role === 'controller' && request.status === 'PENDING' && request.createdBy !== actor.id) {
+        if (request.reviewAction.allowed) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) actions.append(button(label,
             () => openOperationalForm(`${label} aceite`, `${requestPath}/review`, [reason], '', { decision })));
+        } else if (request.status === 'PENDING') {
+          const message = request.reviewAction.blocker === 'PROJECT_MILESTONE_ACCEPTANCE_SEGREGATION'
+            ? 'O aceite exige revisão por outra pessoa.'
+            : 'O aceite aguarda revisão da controladoria.';
+          actions.append(element('p', message));
         }
         return [labels[request.status], request.measurementReference ?? '—', evidence, review, actions];
       });

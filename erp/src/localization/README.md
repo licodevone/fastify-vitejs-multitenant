@@ -36,6 +36,8 @@ Os filtros `partnerId`, `originCountry` e `destinationCountry` consultam o UUID 
 
 Use `currency` para filtrar pelo código de três letras da moeda registrada na captura. Com esse filtro ou com `summarizeAmounts=1`, o painel e o JSON mostram, por moeda, o total de capturas, quantas têm valor positivo válido e a soma exata em unidades mínimas antes da paginação. Cada captura contribui separadamente, inclusive quando há mais de uma captura do mesmo documento. Uma captura sem código de moeda válido entra no grupo de moeda nula, sem contribuir para a soma.
 
+Use `minCapturedMinor` e `maxCapturedMinor` para selecionar uma faixa inclusiva do valor registrado. Cada limite é opcional e aceita até 30 dígitos inteiros em unidades monetárias mínimas. Com a faixa, somente capturas com moeda e valor positivo válidos entram no recorte. Combine com `currency` para selecionar uma única moeda. O painel e o JSON mostram os totais por moeda antes da paginação, inclusive com corte histórico.
+
 O painel baixa a página consultada em JSON versionado por `GET /api/localization/cross-border/evidence/export`, com os mesmos filtros, limite e cursor. O arquivo contém identificador interno, situação e datas de registro e revisão para cada evidência da página, além do resumo agregado e da indicação de truncamento. A exportação usa as mesmas permissões da consulta.
 
 O JSON de revisão usa `formatVersion: 1` e os dados congelados, inclusive quando o pedido ou o parceiro são alterados depois. O pacote documenta a conferência interna e pode ser consultado pelo controle ou pela gerência da mesma filial após aprovação ou devolução.

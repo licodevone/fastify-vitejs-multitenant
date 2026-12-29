@@ -513,6 +513,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Qualidade. A fila de tratamentos resolvidos filtra por faixa inclusiva de horas completas, inclusive no corte histórico.
 - Câmbio. O registro de cotações filtra pela data de registro em UTC, além da data da cotação e da data do parecer.
 
+- Produção. A fila de saldos de lotes filtra os apontamentos por intervalo de datas em UTC.
+- Projetos. O aceite formal de marcos informa se o perfil pode registrar parecer e explica o bloqueio no painel e no dossiê.
+- Localização. A fila de evidências Brasil–Portugal filtra pelo valor capturado na conferência de teste, inclusive em consultas históricas.
+- RH. O cadastro filtra colaboradores pela posição da lotação vigente no dia consultado.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

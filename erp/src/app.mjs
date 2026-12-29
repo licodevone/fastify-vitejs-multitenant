@@ -707,15 +707,16 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     });
   }
   const acceptancePath = '/api/projects/:id/milestones/:milestoneId/acceptances';
-  app.get(acceptancePath, async request => {
+  app.get(acceptancePath, async (request, reply) => {
     const actor = requireActor(request);
     const { id, milestoneId } = request.params;
-    return transaction(pool, client => listMilestoneAcceptances(client, actor, id, milestoneId), { consistentSnapshot: true });
+    if (request.query.reviewAction === '1') reply.header('Cache-Control', 'private, no-store');
+    return transaction(pool, client => listMilestoneAcceptances(client, actor, id, milestoneId, request.query), { consistentSnapshot: true });
   });
   app.get(`${acceptancePath}/:acceptanceId/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { id, milestoneId, acceptanceId } = request.params;
-    const report = await transaction(pool, client => exportMilestoneAcceptanceDossier(client, actor, id, milestoneId, acceptanceId),
+    const report = await transaction(pool, client => exportMilestoneAcceptanceDossier(client, actor, id, milestoneId, acceptanceId, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-aceite-marco.json"')
       .header('Cache-Control', 'private, no-store').send(report);

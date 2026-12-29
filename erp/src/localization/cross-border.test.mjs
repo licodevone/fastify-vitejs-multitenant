@@ -188,6 +188,31 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     assert.deepEqual(capturedAmounts.amountSummary, [{ currency, captureCount: '1', valuedCount: '1', capturedTotalMinor: totalMinor }]);
     assert.deepEqual((await exportCrossBorderEvidenceRegistry(db, reviewer, { ...corridor, currency })).amountSummary, capturedAmounts.amountSummary);
     assert.deepEqual((await listCrossBorderEvidence(db, reviewer, { ...corridor, currency: 'USD' })).amountSummary, []);
+    const exactAmountSelection = { currency, minCapturedMinor: totalMinor, maxCapturedMinor: totalMinor, limit: '1' };
+    const amountPage = await listCrossBorderEvidence(db, reviewer, exactAmountSelection);
+    assert.equal(amountPage.records.length, 1);
+    assert.equal(amountPage.records[0].snapshot.source.totalMinor, totalMinor);
+    assert.ok(amountPage.nextCursor);
+    const amountNext = { ...exactAmountSelection, cursor: amountPage.nextCursor };
+    const nextAmountPage = await listCrossBorderEvidence(db, reviewer, amountNext);
+    const amountFile = await exportCrossBorderEvidenceRegistry(db, reviewer, amountNext);
+    assert.notEqual(nextAmountPage.records[0].id, amountPage.records[0].id);
+    assert.deepEqual(amountFile.filters, { status: null, ...amountNext, limit: 1 });
+    assert.deepEqual(amountFile.summary, amountPage.summary);
+    assert.deepEqual(amountFile.amountSummary, amountPage.amountSummary);
+    assert.deepEqual(amountFile.records, nextAmountPage.records.map(({ id, status, createdAt, reviewedAt }) =>
+      ({ id, status, createdAt, reviewedAt })));
+    const below = (BigInt(totalMinor) - 1n).toString();
+    const above = (BigInt(totalMinor) + 1n).toString();
+    for (const bounds of [{ maxCapturedMinor: below }, { minCapturedMinor: above }]) {
+      const excluded = await listCrossBorderEvidence(db, reviewer, { ...corridor, ...bounds });
+      assert.deepEqual(excluded.records, []);
+      assert.deepEqual(excluded.amountSummary, []);
+    }
+    assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, exactAmountSelection)).records, []);
+    for (const bounds of [{ minCapturedMinor: '01' }, { maxCapturedMinor: '2\n' }, { minCapturedMinor: above, maxCapturedMinor: totalMinor }]) {
+      await assert.rejects(listCrossBorderEvidence(null, reviewer, bounds), { code: 'INVALID_CROSS_BORDER_EVIDENCE_AMOUNT_RANGE' });
+    }
     await assert.rejects(listCrossBorderEvidence(null, reviewer, { currency: 'BRL\n' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_CURRENCY' });
     assert.deepEqual((await listCrossBorderEvidence(db, reviewer, { ...corridor, originCountry: corridor.destinationCountry })).records, []);
     assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, corridor)).records, []);
@@ -326,6 +351,9 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       await assert.rejects(listCrossBorderEvidence(null, reviewer, { reviewedTo: '2000-02-30' }),
         { code: 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_RANGE' });
       const historicalSelection = { asOf: '2000-01-02', limit: '1', summarizeIssues: '1' };
+      const historicalAmount = await listCrossBorderEvidence(db, reviewer, { ...historicalSelection, ...exactAmountSelection });
+      assert.deepEqual(historicalAmount.summary, [{ status: 'APPROVED', ready: true, count: '2' }, { status: 'DRAFT', ready: true, count: '1' }]);
+      assert.deepEqual(historicalAmount.amountSummary, [{ currency, captureCount: '3', valuedCount: '3', capturedTotalMinor: (3n * BigInt(totalMinor)).toString() }]);
       await transaction(db, async client => {
         await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
         const historical = await listCrossBorderEvidence(client, reviewer, historicalSelection);

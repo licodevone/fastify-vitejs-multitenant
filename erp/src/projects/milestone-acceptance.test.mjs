@@ -34,7 +34,7 @@ test('aceite formal segrega revisão, preserva histórico e vincula somente medi
   const add = name => change(client => addProjectMilestone(client, manager, project.id, { name, dueDate: '2027-10-31' }));
   const mark = await add('Entrega');
   const otherMark = await add('Outro marco');
-  const list = (actor = reviewer, milestone = mark) => listMilestoneAcceptances(db, actor, project.id, milestone.id);
+  const list = (actor = reviewer, milestone = mark, selection) => listMilestoneAcceptances(db, actor, project.id, milestone.id, selection);
   const submit = (fields = {}, target = mark) => change(client => requestMilestoneAcceptance(client, manager, project.id, target.id,
     { evidenceReference: 'TERMO-01', reason: 'Entrega concluída e documentada', ...fields }));
   const decide = (record, decision, actor = reviewer) => change(client => reviewMilestoneAcceptance(client, actor, project.id, mark.id, record.id,
@@ -59,8 +59,16 @@ test('aceite formal segrega revisão, preserva histórico e vincula somente medi
   const submissions = await Promise.allSettled([submit(), submit({ measurementId: measurement.id })]);
   const first = submissions.find(result => result.status === 'fulfilled').value;
   assert.equal(submissions.find(result => result.status === 'rejected').reason.code, 'PROJECT_MILESTONE_ACCEPTANCE_CONFLICT');
+  const actionSelection = { reviewAction: '1' };
+  const diagnose = async (actor = reviewer, requestId = first.id) =>
+    (await list(actor, mark, actionSelection)).requests.find(row => row.id === requestId).reviewAction;
+  assert.deepEqual(await diagnose(), { allowed: true, blocker: null });
+  assert.deepEqual(await diagnose(manager), { allowed: false, blocker: 'PROJECT_MILESTONE_ACCEPTANCE_DENIED' });
+  assert.deepEqual(await diagnose({ ...reviewer, id: manager.id }), { allowed: false, blocker: 'PROJECT_MILESTONE_ACCEPTANCE_SEGREGATION' });
+  await assert.rejects(list(reviewer, mark, { reviewAction: '0' }), { code: 'PROJECT_MILESTONE_ACCEPTANCE_INVALID_REVIEW_ACTION' });
   await assert.rejects(decide(first, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_MILESTONE_ACCEPTANCE_SEGREGATION' });
   assert.equal((await decide(first, 'reject')).status, 'REJECTED');
+  assert.deepEqual(await diagnose(), { allowed: false, blocker: 'PROJECT_MILESTONE_ACCEPTANCE_ALREADY_REVIEWED' });
   assert.equal((await list()).status, 'OPEN');
   const second = await submit({ measurementId: measurement.id });
   assert.equal(second.measurementReference, 'MED-01');
@@ -68,6 +76,9 @@ test('aceite formal segrega revisão, preserva histórico e vincula somente medi
     exportMilestoneAcceptanceDossier(db, actor, project.id, target.id, record.id);
   const pendingDossier = await dossier();
   assert.deepEqual(pendingDossier.acceptance, second);
+  const dossierWithReview = await exportMilestoneAcceptanceDossier(db, reviewer, project.id, mark.id, second.id, actionSelection);
+  assert.deepEqual(dossierWithReview, { ...pendingDossier, acceptance: { ...second, reviewAction: await diagnose(reviewer, second.id) } });
+  assert.deepEqual(dossierWithReview.acceptance.reviewAction, { allowed: true, blocker: null });
   assert.equal(pendingDossier.measurement.id, measurement.id);
   assert.equal(pendingDossier.measurement.amountMinor, '100');
   assert.equal(pendingDossier.measurement.reviewReason, 'Medição verificada');

@@ -992,6 +992,8 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('originCountry', 'País de origem registrado', { optional: true, maxLength: 2 }),
     field('destinationCountry', 'País de destino registrado', { optional: true, maxLength: 2 }),
     field('currency', 'Moeda registrada', { optional: true, maxLength: 3 }),
+    field('minCapturedMinor', 'Valor capturado mínimo em unidades monetárias mínimas', { optional: true, inputMode: 'numeric', maxLength: 30 }),
+    field('maxCapturedMinor', 'Valor capturado máximo em unidades monetárias mínimas', { optional: true, inputMode: 'numeric', maxLength: 30 }),
     field('summarizeAmounts', 'Resumo dos valores capturados', { optional: true, choices: [['', 'Omitir'], ['1', 'Mostrar']] }),
     field('readiness', 'Conferência registrada', { optional: true, choices: [['', 'Todas'], ['READY', 'Consistente'], ['INCOMPLETE', 'Com pendências']] }),
     field('issueCode', 'Pendência registrada na captura', { optional: true, choices: [['', 'Todas'], ...Object.entries(crossBorderIssues)] }),

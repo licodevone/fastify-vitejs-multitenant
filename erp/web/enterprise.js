@@ -92,6 +92,7 @@ export function renderHr(container, { data, actor, api, element, field, button, 
     field("name", "Trecho do nome profissional", { optional: true, maxLength: 160 }),
     field("asOf", "Data de referência da lotação", { optional: true, type: "date" }),
     field("teamId", "Equipe da atribuição vigente", { choices: [["", "Todas"], ...teamChoices], optional: true }),
+    field("positionId", "Posição da atribuição vigente", { choices: [["", "Todas"], ...positionChoices], optional: true }),
     field("assignmentStatus", "Situação da atribuição", { choices: [["", "Todas"],
       ["ASSIGNED", "Com atribuição vigente"], ["UNASSIGNED", "Sem atribuição vigente"]], optional: true }), search);
   const notice = element("p");

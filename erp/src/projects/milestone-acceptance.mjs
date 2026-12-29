@@ -32,6 +32,25 @@ function requiredText(value, label, limit) {
   return value.trim();
 }
 
+function includeReviewAction(selection) {
+  if (selection !== undefined && selection !== '1') {
+    fail(400, 'Use reviewAction=1 para consultar a disponibilidade de revisão.', 'PROJECT_MILESTONE_ACCEPTANCE_INVALID_REVIEW_ACTION');
+  }
+  return selection === '1';
+}
+
+function reviewBlocker(actor, request) {
+  if (actor.role !== 'controller') return 'PROJECT_MILESTONE_ACCEPTANCE_DENIED';
+  if (request.createdBy === actor.id) return 'PROJECT_MILESTONE_ACCEPTANCE_SEGREGATION';
+  return request.status === 'PENDING' ? null : 'PROJECT_MILESTONE_ACCEPTANCE_ALREADY_REVIEWED';
+}
+
+function withReviewAction(actor, request, include) {
+  if (!include) return request;
+  const blocker = reviewBlocker(actor, request);
+  return { ...request, reviewAction: { allowed: blocker === null, blocker } };
+}
+
 async function findRequest(db, keys, id, lock = false) {
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Solicitação de aceite não encontrada.', 'PROJECT_MILESTONE_ACCEPTANCE_NOT_FOUND');
   const { rows: [request] } = await db.query(`${requestLookup} AND request.id = $5${lock ? ' FOR UPDATE OF request' : ''}`, [...keys, id]);
@@ -39,8 +58,9 @@ async function findRequest(db, keys, id, lock = false) {
   return request;
 }
 
-export async function exportMilestoneAcceptanceDossier(db, actor, projectId, milestoneId, acceptanceId) {
+export async function exportMilestoneAcceptanceDossier(db, actor, projectId, milestoneId, acceptanceId, { reviewAction } = {}) {
   const keys = scope(actor, projectId, milestoneId);
+  const diagnose = includeReviewAction(reviewAction);
   const acceptance = await findRequest(db, keys, acceptanceId);
   const { rows: [report] } = await db.query(`SELECT
       jsonb_build_object('id', mark.id, 'name', mark.name, 'dueDate', to_char(mark.due_date, 'YYYY-MM-DD')) AS milestone,
@@ -57,11 +77,12 @@ export async function exportMilestoneAcceptanceDossier(db, actor, projectId, mil
     LEFT JOIN erp_project_contract contract ON contract.company_id = measurement.company_id AND contract.branch_id = measurement.branch_id
       AND contract.project_id = measurement.project_id AND contract.id = measurement.contract_id
     WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.project_id = $3 AND mark.id = $4`, [...keys, acceptance.measurementId]);
-  return { schemaVersion: 1, projectId: projectId.toLowerCase(), acceptance, ...report };
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), acceptance: withReviewAction(actor, acceptance, diagnose), ...report };
 }
 
-export async function listMilestoneAcceptances(db, actor, projectId, milestoneId) {
+export async function listMilestoneAcceptances(db, actor, projectId, milestoneId, { reviewAction } = {}) {
   const keys = scope(actor, projectId, milestoneId);
+  const diagnose = includeReviewAction(reviewAction);
   const { rows: [result] } = await db.query(`WITH requests AS (
       ${requestLookup} ORDER BY request.created_at DESC, request.id DESC LIMIT $5
     ), measurements AS (
@@ -75,7 +96,8 @@ export async function listMilestoneAcceptances(db, actor, projectId, milestoneId
       FROM erp_project_milestone mark WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4`, [...keys, pageSize + 1]);
   if (!result) fail(404, 'Marco não encontrado neste projeto.', 'PROJECT_MILESTONE_NOT_FOUND');
   const { status, requests, eligibleMeasurements } = result;
-  return { status, requests: requests.slice(0, pageSize), eligibleMeasurements: eligibleMeasurements.slice(0, pageSize),
+  return { status, requests: requests.slice(0, pageSize).map(request => withReviewAction(actor, request, diagnose)),
+    eligibleMeasurements: eligibleMeasurements.slice(0, pageSize),
     truncated: requests.length > pageSize || eligibleMeasurements.length > pageSize };
 }
 
@@ -106,8 +128,9 @@ export async function reviewMilestoneAcceptance(client, actor, projectId, milest
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'PROJECT_MILESTONE_ACCEPTANCE_INVALID_DECISION');
   const rationale = requiredText(reason, 'a justificativa da revisão', 400);
   const request = await findRequest(client, keys, acceptanceId, true);
-  if (request.createdBy === actor.id) fail(403, 'A revisão exige pessoa distinta de quem solicitou o aceite.', 'PROJECT_MILESTONE_ACCEPTANCE_SEGREGATION');
-  if (request.status !== 'PENDING') fail(409, 'A solicitação de aceite já foi revisada.', 'PROJECT_MILESTONE_ACCEPTANCE_ALREADY_REVIEWED');
+  const blocker = reviewBlocker(actor, request);
+  if (blocker === 'PROJECT_MILESTONE_ACCEPTANCE_SEGREGATION') fail(403, 'A revisão exige pessoa distinta de quem solicitou o aceite.', blocker);
+  if (blocker === 'PROJECT_MILESTONE_ACCEPTANCE_ALREADY_REVIEWED') fail(409, 'A solicitação de aceite já foi revisada.', blocker);
   await client.query(`UPDATE erp_project_milestone_acceptance SET status = $6, reviewed_by = $7,
     reviewed_at = greatest(clock_timestamp(), created_at), review_reason = $8
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND milestone_id = $4 AND id = $5`,

@@ -4320,11 +4320,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(projectDeadlineSummary(awaitingPortfolio).awaitingAcceptance, '1');
   assert.equal(projectDeadlineSummary(awaitingPortfolio).accepted, '0');
   const acceptanceId = requestedAcceptance.json().acceptance.id;
+  const milestoneReviewQuery = '?reviewAction=1';
+  const milestoneReviewOptions = await get(`${milestoneAcceptancePath}${milestoneReviewQuery}`, controller);
+  assert.deepEqual(milestoneReviewOptions.requests[0].reviewAction, { allowed: true, blocker: null });
+  assert.deepEqual((await get(`${milestoneAcceptancePath}/${acceptanceId}/export${milestoneReviewQuery}`, controller)).acceptance.reviewAction,
+    milestoneReviewOptions.requests[0].reviewAction);
   const approvalPath = `${milestoneAcceptancePath}/${acceptanceId}/review`;
   const approveMilestone = { decision: 'approve', reason: 'Entrega e evidência verificadas pelo revisor' };
   assert.equal((await post(projectManager, approvalPath, approveMilestone)).statusCode, 403);
   const approvedAcceptance = await post(controller, approvalPath, approveMilestone);
   assert.equal(approvedAcceptance.statusCode, 200, approvedAcceptance.payload);
+  assert.equal((await get(`${milestoneAcceptancePath}${milestoneReviewQuery}`, controller)).requests[0].reviewAction.blocker,
+    'PROJECT_MILESTONE_ACCEPTANCE_ALREADY_REVIEWED');
   const milestoneAcceptanceDossierPath = `${milestoneAcceptancePath}/${acceptanceId}/export`;
   const milestoneAcceptanceDossierFile = await app.inject({ url: milestoneAcceptanceDossierPath, headers: { cookie: projectManager } });
   assert.equal(milestoneAcceptanceDossierFile.statusCode, 200, milestoneAcceptanceDossierFile.payload);
@@ -4809,6 +4816,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(hrHistorical.asOf, hrHistoricalDate);
   assert.equal(hrHistorical.total, '1');
   assert.equal(hrHistorical.collaborators[0].assignments.find(row => row.status === 'ACTIVE').positionId, supervised.json().position.id);
+  const hrPositionQuery = `${hrRegistryPagePath}&asOf=${hrHistoricalDate}&positionId=${supervised.json().position.id}`;
+  assert.deepEqual(await get(hrPositionQuery, hrReader), hrHistorical);
+  assert.equal((await get(`${hrRegistryPagePath}&asOf=${hrHistoricalDate}&positionId=${randomUUID()}`, hrReader)).total, '0');
   assert.deepEqual(await get(`${hr}/collaborators/${hire.json().collaborator.id}/export?asOf=${hrHistoricalDate}`, hrReader),
     { schemaVersion: 1, asOf: hrHistoricalDate, collaborator: hrHistorical.collaborators[0] });
   const staffingMovementsPath = `${hr}/staffing-movements?from=2026-12-01&to=2026-12-19&teamId=${teamId}`;
@@ -11490,6 +11500,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const scopedExchange = await get(`${evidenceBase}?${exchangeQuery}`, controller);
   assert.deepEqual(scopedExchange.records.map(row => row.id), [capturedExchange.json().record.id]);
   assert.deepEqual(scopedExchange.summary, [{ status: 'APPROVED', ready: true, count: '1' }]);
+  const capturedExchangeAmount = capturedExchange.json().record.snapshot.source.totalMinor;
+  const exchangeAmountQuery = `${exchangeQuery}&minCapturedMinor=${capturedExchangeAmount}&maxCapturedMinor=${capturedExchangeAmount}`;
+  const amountScopedExchange = await get(`${evidenceBase}?${exchangeAmountQuery}`, controller);
+  assert.deepEqual(amountScopedExchange.records.map(row => row.id), [capturedExchange.json().record.id]);
+  const scopedAmountFile = await get(`${evidenceBase}/export?${exchangeAmountQuery}`, controller);
+  assert.equal(scopedAmountFile.filters.minCapturedMinor, capturedExchangeAmount);
+  assert.deepEqual(scopedAmountFile.amountSummary, amountScopedExchange.amountSummary);
   const exchangeReviewDay = scopedExchange.records[0].reviewedAt.slice(0, 10);
   const historicalExchangeComparison = await get(`${detailedExchangePath}&asOf=${exchangeReviewDay}`, localAccountingManager);
   assert.deepEqual(historicalExchangeComparison, { ...detailedExchange, reviewStatus: 'APPROVED', canApprove: false,
@@ -11584,6 +11601,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${lotStockBase}/queue/export?${exactLotQueueQuery}`, warehouse), {
     schemaVersion: 1, filters: { ...exactLotQueueFilters, lotCode: lotSelection.lotCode, reversalStatus: null, limit: 100 }, ...exactLotQueue,
   });
+  const exactLotDay = lotResponse.json().lot.reportedAt.slice(0, 10);
+  const reportedLotQuery = `${exactLotQueueQuery}&reportedFrom=${exactLotDay}&reportedTo=${exactLotDay}`;
+  const reportedLotQueue = await get(`${lotStockBase}/queue?${reportedLotQuery}`, warehouse);
+  assert.deepEqual(reportedLotQueue.lots, exactLotQueue.lots);
+  const reportedLotFile = await get(`${lotStockBase}/queue/export?${reportedLotQuery}`, warehouse);
+  assert.equal(reportedLotFile.filters.reportedFrom, exactLotDay);
+  assert.deepEqual(reportedLotFile.lots, reportedLotQueue.lots);
   const afterTrackedLot = encodeURIComponent(`1/${exactLotQueue.lots[0].reportId}`);
   const laterLotPage = await get(`${lotStockBase}/queue?${exactLotQueueQuery}&cursor=${afterTrackedLot}`, warehouse);
   assert.deepEqual(laterLotPage, { lots: [], truncated: false, nextCursor: null });

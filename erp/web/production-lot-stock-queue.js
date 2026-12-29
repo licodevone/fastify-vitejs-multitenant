@@ -9,6 +9,8 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
   form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }),
     field('lotCode', 'Código exato do lote', { optional: true, maxLength: 80 }),
     field('productionOrderId', 'UUID da ordem de produção', { optional: true, maxLength: 36 }),
+    field('reportedFrom', 'Data inicial do apontamento (UTC)', { optional: true, type: 'date' }),
+    field('reportedTo', 'Data final do apontamento (UTC)', { optional: true, type: 'date' }),
     field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('reversalStatus', 'Estorno da produção', { optional: true, choices: [['', 'Todos'], ['REVERSED', 'Estornados'],
       ['NOT_REVERSED', 'Sem estorno']] }), submit);

@@ -10,6 +10,8 @@ O cadastro aceita somente os campos profissionais previstos. Vínculo trabalhist
 
 O filtro opcional `asOf=AAAA-MM-DD` usa a data indicada para avaliar a vigência e classificar as atribuições no cadastro e no dossiê individual. Os filtros de equipe e de situação usam essa mesma data. O painel apresenta a posição vigente no dia selecionado, com ações de alteração disponíveis na consulta sem data de referência explícita. As atribuições e a estrutura correspondem aos registros disponíveis no momento da consulta.
 
+O filtro `positionId` seleciona colaboradores com lotação vigente na posição indicada, por UUID, na mesma data de referência. Combine com equipe, situação, código ou nome. Posições de outra filial ou inexistentes retornam um recorte vazio.
+
 O painel exibe a posição vigente de cada colaborador em páginas de 50. A consulta aplica os filtros antes da paginação e mantém o histórico completo de cada colaborador selecionado e a estrutura de equipes e posições da filial.
 
 Envie `limit` de 1 a 100 para obter `total`, a contagem exata dos colaboradores filtrados antes da paginação em texto decimal. Quando houver outra página, `nextCursor` contém o UUID do último colaborador exibido. Reenvie esse valor em `cursor` com os mesmos filtros para continuar em ordem de código. O cursor deve pertencer à filial. Sem `limit` e `cursor`, a resposta preserva o formato anterior e retorna até 100 colaboradores.

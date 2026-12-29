@@ -118,6 +118,12 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   const onTransfer = await listHrRegistry(db, reader, { ...atDate, asOf: '2000-03-01' });
   assert.deepEqual(onTransfer.collaborators[0].assignments.map(row => [row.positionId, row.status]),
     [[otherPosition.id, 'ACTIVE'], [assistant.id, 'ENDED']]);
+  const positionSelection = { ...atDate, positionId: assistant.id.toUpperCase() };
+  assert.deepEqual(await listHrRegistry(db, reader, { ...positionSelection, asOf: beforeTransfer.asOf }), beforeTransfer);
+  assert.equal((await listHrRegistry(db, reader, { ...positionSelection, asOf: onTransfer.asOf })).total, '0');
+  assert.deepEqual(await listHrRegistry(db, reader, { ...positionSelection, asOf: onTransfer.asOf, positionId: otherPosition.id }), onTransfer);
+  assert.equal((await listHrRegistry(db, remote, { ...positionSelection, asOf: beforeTransfer.asOf })).total, '0');
+  await assert.rejects(listHrRegistry(null, reader, { positionId: 'posição inválida' }), { code: 'INVALID_HR_REGISTRY_POSITION' });
   assert.equal((await listHrRegistry(db, reader, { ...atDate, asOf: '2000-07-01' })).total, '0');
   assert.equal((await listHrRegistry(db, remote, { ...atDate, asOf: '2000-03-01' })).total, '0');
   assert.deepEqual(await exportHrCollaborator(db, reader, person.id, { asOf: beforeTransfer.asOf }),

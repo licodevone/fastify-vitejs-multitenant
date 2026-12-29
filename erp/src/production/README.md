@@ -98,6 +98,8 @@ O apontamento identifica a fabricação original. O saldo do lote começa descon
 
 `GET /api/stock/production-lots/queue/export` baixa a página da consulta em JSON versionado, com os filtros efetivos, os lotes e a indicação de truncamento. Os filtros incluem `reversalStatus` (`REVERSED` ou `NOT_REVERSED`). Quando a fila devolve `nextCursor`, preserve os filtros e envie esse valor em `cursor` para avançar. A fila ordena os lotes pela situação de conferência, data do apontamento e identificador. O painel usa os filtros e o cursor da página exibida para gerar o arquivo com os dados vigentes. Conferências realizadas durante a navegação podem mudar a posição dos lotes.
 
+Os filtros opcionais `reportedFrom` e `reportedTo` selecionam o período inclusivo do apontamento de produção, em dias UTC. Cada limite pode ser usado sozinho e é aplicado antes da paginação, tanto no painel quanto no JSON.
+
 O estoquista registra a baixa identificada com `issue`. A mesma transação reduz o saldo do lote e o estoque físico da filial e grava o movimento `production_lot_issue`. O controlador pode retirar a atribuição com `release`, devolvendo as unidades ao saldo disponível sem identificação de lote, sem alterar a quantidade física. Cada operação guarda autor, quantidade e justificativa.
 
 O saldo atribuído a um lote fica protegido de reservas e baixas genéricas. A consulta da posição agregada inclui essas unidades no saldo físico. A consulta por lote informa o saldo `unassignedAvailable` que pode ser utilizado pelos fluxos genéricos. A baixa por lote pertence à trilha operacional de estoque.

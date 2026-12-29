@@ -66,6 +66,7 @@ async function getScopedRecord(db, keys, asOf) {
 async function readCrossBorderEvidenceRegistry(db, actor, {
   status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness, limit, cursor, issueCode, summarizeIssues,
   reviewedFrom, reviewedTo, partnerId, originCountry, destinationCountry, asOf, currency, summarizeAmounts,
+  minCapturedMinor, maxCapturedMinor,
 } = {}, includeDetails) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
@@ -109,6 +110,14 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   if (summarizeAmounts !== undefined && summarizeAmounts !== '1') {
     fail(400, 'Use summarizeAmounts=1 para resumir os valores capturados.', 'INVALID_CROSS_BORDER_EVIDENCE_AMOUNT_SUMMARY');
   }
+  for (const bound of [minCapturedMinor, maxCapturedMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || bound.trim() !== bound || !/^(0|[1-9][0-9]{0,29})$/.test(bound))) {
+      fail(400, 'Informe valores inteiros de até 30 dígitos em unidades monetárias mínimas.', 'INVALID_CROSS_BORDER_EVIDENCE_AMOUNT_RANGE');
+    }
+  }
+  if (minCapturedMinor !== undefined && maxCapturedMinor !== undefined && BigInt(minCapturedMinor) > BigInt(maxCapturedMinor)) {
+    fail(400, 'O valor capturado mínimo deve ser menor ou igual ao máximo.', 'INVALID_CROSS_BORDER_EVIDENCE_AMOUNT_RANGE');
+  }
   const pageSize = limit === undefined ? registryLimit : Number(limit);
   if (limit !== undefined && (String(pageSize) !== limit || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > registryLimit)) {
     fail(400, 'Informe um limite de 1 a 100 evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_LIMIT');
@@ -129,20 +138,21 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   const selectedPartner = partnerId?.toLowerCase();
   const ready = readiness === undefined ? null : readiness === 'READY';
   const includeIssueSummary = summarizeIssues === '1' || issueCode !== undefined;
-  const includeAmountSummary = summarizeAmounts === '1' || currency !== undefined;
+  const includeAmountSummary = summarizeAmounts === '1' || currency !== undefined || minCapturedMinor !== undefined || maxCapturedMinor !== undefined;
   const { rows } = await db.query(
     `WITH cutoff AS (
       SELECT (($21::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), filtered AS (
      SELECT ${registryFields}, (evidence.snapshot @> '{"ready": true}') AS ready,
        CASE WHEN $23::boolean AND captured.currency ~ '^[A-Z]{3}$' THEN captured.currency END AS currency,
-       CASE WHEN $23::boolean AND captured.currency ~ '^[A-Z]{3}$' AND captured.amount ~ '^[1-9][0-9]{0,29}$'
-         THEN captured.amount::numeric END AS amount,
+       valued.amount,
        CASE WHEN $15::boolean AND jsonb_typeof(evidence.snapshot->'issues') = 'array' THEN evidence.snapshot->'issues'
          ELSE '[]'::jsonb END AS captured_issues ${evidenceSource}
      AND ($21::date IS NULL OR review.reviewed_at < (SELECT ends_at FROM cutoff))
      CROSS JOIN LATERAL (SELECT evidence.snapshot #>> '{source,currency}' AS currency,
        evidence.snapshot #>> '{source,totalMinor}' AS amount) captured
+     CROSS JOIN LATERAL (SELECT CASE WHEN $23::boolean AND captured.currency ~ '^[A-Z]{3}$' AND captured.amount ~ '^[1-9][0-9]{0,29}$'
+       THEN captured.amount::numeric END AS amount) valued
      ${evidenceScope}
      AND ($21::date IS NULL OR evidence.created_at < (SELECT ends_at FROM cutoff))
      AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
@@ -159,6 +169,8 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
      AND ($19::text IS NULL OR evidence.snapshot #>> '{endpoints,origin,country}' = $19)
      AND ($20::text IS NULL OR evidence.snapshot #>> '{endpoints,destination,country}' = $20)
      AND ($22::text IS NULL OR captured.currency = $22)
+     AND ($24::numeric IS NULL OR valued.amount >= $24)
+     AND ($25::numeric IS NULL OR valued.amount <= $25)
     ), page AS (
       SELECT id, status, "createdAt", "reviewedAt", ready FROM filtered
       WHERE ($10::timestamptz IS NULL OR ("createdAt", id) < ($10::timestamptz, $11::uuid))
@@ -187,12 +199,12 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
     [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null,
       selectedEvidence ?? null, ready, cursorAt, cursorId, pageSize + 1, paginated, issueCode ?? null, includeIssueSummary,
       reviewedFrom ?? null, reviewedTo ?? null, selectedPartner ?? null, originCountry ?? null, destinationCountry ?? null, asOf ?? null,
-      currency ?? null, includeAmountSummary],
+      currency ?? null, includeAmountSummary, minCapturedMinor ?? null, maxCapturedMinor ?? null],
   );
   const filters = { status: status ?? null,
     ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, reviewedFrom, reviewedTo, asOf,
       evidenceId: selectedEvidence, partnerId: selectedPartner, originCountry, destinationCountry, readiness, issueCode, summarizeIssues,
-      currency, summarizeAmounts })
+      currency, summarizeAmounts, minCapturedMinor, maxCapturedMinor })
       .filter(([, value]) => value !== undefined)),
     ...(paginated ? { limit: pageSize } : {}),
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),

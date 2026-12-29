@@ -81,11 +81,11 @@ const lists = `WITH anchor AS (
   ), filtered AS NOT MATERIALIZED (
     SELECT collaborator.* FROM erp_hr_collaborator collaborator
     LEFT JOIN LATERAL (
-      SELECT position.team_id
+      SELECT position.team_id, position.id AS position_id
       FROM erp_hr_assignment assignment
       JOIN erp_hr_position position ON (position.company_id, position.branch_id, position.id) =
         (assignment.company_id, assignment.branch_id, assignment.position_id)
-      WHERE ($6::text IS NOT NULL OR $7::uuid IS NOT NULL)
+      WHERE ($6::text IS NOT NULL OR $7::uuid IS NOT NULL OR $11::uuid IS NOT NULL)
         AND (assignment.company_id, assignment.branch_id, assignment.collaborator_id) =
           (collaborator.company_id, collaborator.branch_id, collaborator.id)
         AND assignment.starts_on <= $5::date AND (assignment.ends_on IS NULL OR assignment.ends_on > $5::date)
@@ -95,6 +95,7 @@ const lists = `WITH anchor AS (
       AND ($3::text IS NULL OR collaborator.code = $3) AND ($4::text IS NULL OR strpos(lower(collaborator.name), lower($4)) > 0)
       AND ($6::text IS NULL OR (active_assignment.team_id IS NOT NULL) = ($6 = 'ASSIGNED'))
       AND ($7::uuid IS NULL OR active_assignment.team_id = $7)
+      AND ($11::uuid IS NULL OR active_assignment.position_id = $11)
   ), page AS (
     SELECT * FROM filtered WHERE $9::uuid IS NULL OR (code, id) > (SELECT code, id FROM anchor)
     ORDER BY code, id LIMIT $8
@@ -106,7 +107,7 @@ const lists = `WITH anchor AS (
     CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
     ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`;
 
-export async function listHrRegistry(db, actor, { code, name, assignmentStatus, teamId, asOf: referenceDate, limit, cursor } = {}) {
+export async function listHrRegistry(db, actor, { code, name, assignmentStatus, teamId, positionId, asOf: referenceDate, limit, cursor } = {}) {
   authorize(actor);
   const selectedCode = code === undefined ? null : label(code, 32, 'o código interno').toUpperCase();
   if (selectedCode !== null && !codeFormat.test(selectedCode)) fail(400, 'Informe um código interno válido.', 'INVALID_HR_CODE');
@@ -116,6 +117,9 @@ export async function listHrRegistry(db, actor, { code, name, assignmentStatus, 
   }
   if (teamId !== undefined && (typeof teamId !== 'string' || teamId.length !== 36 || !uuid.test(teamId))) {
     fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_REGISTRY_TEAM');
+  }
+  if (positionId !== undefined && (typeof positionId !== 'string' || positionId.length !== 36 || !uuid.test(positionId))) {
+    fail(400, 'Informe um identificador de posição válido.', 'INVALID_HR_REGISTRY_POSITION');
   }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? registryPageSize : limit;
   if (!Number.isInteger(size) || size < 1 || size > registryPageSize) {
@@ -128,7 +132,7 @@ export async function listHrRegistry(db, actor, { code, name, assignmentStatus, 
   const asOf = referenceDate === undefined ? today() : requiredDate(referenceDate);
   const { rows: [result] } = await db.query(lists, [
     actor.companyId, actor.branchId, selectedCode, selectedName, asOf, assignmentStatus ?? null, teamId ?? null,
-    paged ? size + 1 : size, cursor ?? null, paged,
+    paged ? size + 1 : size, cursor ?? null, paged, positionId ?? null,
   ]);
   if (!result.cursorFound) fail(400, 'Use um cursor de colaborador desta filial.', 'INVALID_HR_REGISTRY_CURSOR');
   const collaborators = result.collaborators.slice(0, size).map(row => collaboratorRow(row, row.assignments, asOf));

@@ -132,7 +132,7 @@ export async function exportProductionLotReversalEvidence(db, actor, filter = {}
 }
 
 async function readProductionLotStockQueue(db, actor, {
-  sku, lotCode, productionOrderId, status, reversalStatus, limit = pageSize, cursor,
+  sku, lotCode, productionOrderId, status, reversalStatus, reportedFrom, reportedTo, limit = pageSize, cursor,
 } = {}) {
   authorize(actor, readers);
   const product = typeof sku === 'string' ? sku.trim() : '';
@@ -144,6 +144,11 @@ async function readProductionLotStockQueue(db, actor, {
     || (reversalStatus !== undefined && !['REVERSED', 'NOT_REVERSED'].includes(reversalStatus))
     || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe filtros válidos de SKU, lote, ordem de produção, situação e limite de 1 a 100.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER');
+  }
+  if ((reportedFrom !== undefined && !isBusinessDate(reportedFrom))
+    || (reportedTo !== undefined && !isBusinessDate(reportedTo))
+    || (reportedFrom !== undefined && reportedTo !== undefined && reportedFrom > reportedTo)) {
+    fail(400, 'Informe datas de apontamento válidas em ordem crescente (UTC).', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_REPORT_DATES');
   }
   const position = typeof cursor === 'string' && cursor.length === 38 ? cursor.split('/') : [];
   const [cursorGroup, cursorId] = position;
@@ -167,6 +172,8 @@ async function readProductionLotStockQueue(db, actor, {
       AND ($4::text IS NULL OR (tag.report_id IS NULL AND $4 = 'UNVERIFIED') OR (tag.report_id IS NOT NULL AND $4 = 'TRACKED'))
       AND ($6::text IS NULL OR (output_reversal.id IS NOT NULL) = ($6 = 'REVERSED'))
       AND ($7::text IS NULL OR report.lot_code = $7) AND ($8::uuid IS NULL OR report.order_id = $8)
+      AND ($11::date IS NULL OR report.reported_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($12::date IS NULL OR report.reported_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
       AND ($9::uuid IS NULL OR (report.id <> $9 AND
         (tag.report_id IS NOT NULL, report.reported_at, report.id) >
         (SELECT $10::boolean, reported_at, id FROM anchor)))
@@ -176,7 +183,7 @@ async function readProductionLotStockQueue(db, actor, {
       FROM page), '[]') AS lots,
     ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`,
   [actor.companyId, actor.branchId, product || null, status ?? null, size + 1, reversalStatus ?? null, lot || null,
-    productionOrderId ?? null, cursorId ?? null, cursorGroup === '1']);
+    productionOrderId ?? null, cursorId ?? null, cursorGroup === '1', reportedFrom ?? null, reportedTo ?? null]);
   if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_CURSOR');
   const lots = rows.slice(0, size);
   const truncated = rows.length > size;
@@ -185,6 +192,7 @@ async function readProductionLotStockQueue(db, actor, {
     filters: { sku: product || null, status: status ?? null, reversalStatus: reversalStatus ?? null, limit: size,
       ...(lotCode === undefined ? {} : { lotCode: lot }),
       ...(productionOrderId === undefined ? {} : { productionOrderId: productionOrderId.toLowerCase() }),
+      ...(reportedFrom === undefined ? {} : { reportedFrom }), ...(reportedTo === undefined ? {} : { reportedTo }),
       ...(cursor === undefined ? {} : { cursor: `${cursorGroup}/${cursorId.toLowerCase()}` }) },
     lots,
     truncated,

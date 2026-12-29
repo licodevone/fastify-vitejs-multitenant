@@ -1006,6 +1006,25 @@ test('ordens congelam a estrutura e concluem com consumo at√¥mico, saldo dispon√
       filters: { ...lotSelection, lotCode: second.lotCode.toUpperCase(), productionOrderId: unknown.productionOrderId, reversalStatus: null },
       ...selectedLot,
     });
+    const { rows: [reportDates] } = await db.query(`SELECT
+      to_char(reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+      to_char((reported_at AT TIME ZONE 'UTC')::date - 1, 'YYYY-MM-DD') AS previous_day,
+      to_char((reported_at AT TIME ZONE 'UTC')::date + 1, 'YYYY-MM-DD') AS following_day
+      FROM erp_production_report WHERE id = $1`, [selectedLot.lots[0].reportId]);
+    const datedSelection = { ...lotSelection, reportedFrom: reportDates.day, reportedTo: reportDates.day };
+    assert.deepEqual(await queue(datedSelection), selectedLot);
+    assert.deepEqual(await exportProductionLotStockQueue(db, warehouse, datedSelection), {
+      schemaVersion: 1,
+      filters: { ...datedSelection, lotCode: second.lotCode.toUpperCase(), productionOrderId: unknown.productionOrderId, reversalStatus: null },
+      ...selectedLot,
+    });
+    assert.deepEqual((await queue({ ...lotSelection, reportedTo: reportDates.previous_day })).lots, []);
+    assert.deepEqual((await queue({ ...lotSelection, reportedFrom: reportDates.following_day })).lots, []);
+    assert.deepEqual((await queue(datedSelection, { ...warehouse, branchId: 'other' })).lots, []);
+    for (const dates of [{ reportedFrom: '2026-02-30' }, { reportedTo: '2026-12-30\n' },
+      { reportedFrom: reportDates.following_day, reportedTo: reportDates.day }]) {
+      await assert.rejects(queue(dates), { code: 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_REPORT_DATES' });
+    }
     await assert.rejects(queue({ productionOrderId: `${unknown.productionOrderId}\n` }), { code: 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER' });
     assert.deepEqual(await exportProductionLotStockQueue(db, warehouse, {
       sku: ` ${lot.sku} `, status: 'UNVERIFIED', reversalStatus: 'NOT_REVERSED', limit: '1',
