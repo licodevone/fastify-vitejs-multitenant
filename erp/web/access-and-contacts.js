@@ -42,15 +42,21 @@ export function renderAccessReviews(container, { actor, grants, registry, person
             controls.append(element("p", "A conferência exige uma pessoa distinta do titular, do autor do parecer e de quem registrou a evidência."));
           }
         }
-      } else if (!historical && actor.role === "access_review_requester" && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
-        controls.append(button("Registrar evidência de retirada", () => openOperationalForm("Registrar evidência de retirada",
-          `${base}/${encodeURIComponent(review.id)}/removal-evidence`, [
-            { name: "reference", label: "Referência da evidência externa", options: { maxLength: 120 } },
-          ], "Informe a referência que documenta a retirada no sistema responsável.")));
+      } else {
+        controls.append(element("p", "Aguardando registro da evidência de retirada"));
+        if (review.evidenceAction?.allowed) {
+          controls.append(button("Registrar evidência de retirada", () => openOperationalForm("Registrar evidência de retirada",
+            `${base}/${encodeURIComponent(review.id)}/removal-evidence`, [
+              { name: "reference", label: "Referência da evidência externa", options: { maxLength: 120 } },
+            ], "Informe a referência que documenta a retirada no sistema responsável.")));
+        } else if (review.evidenceAction?.blocker === "ACCESS_REMOVAL_SEGREGATION") {
+          controls.append(element("p", "O registro exige uma pessoa distinta do titular e de quem emitiu o parecer."));
+        }
       }
     }
     const download = element("a", historical ? "Baixar dossiê no corte em JSON" : "Baixar dossiê em JSON", "secondary");
-    const dossierQuery = new URLSearchParams({ ...(asOf ? { asOf } : {}), ...(review.decision === "remove" ? { verificationAction: "1" } : {}) });
+    const dossierQuery = new URLSearchParams({ ...(asOf ? { asOf } : {}),
+      ...(review.decision === "remove" ? { evidenceAction: "1", verificationAction: "1" } : {}) });
     download.href = `${base}/${encodeURIComponent(review.id)}/export${dossierQuery.size ? `?${dossierQuery}` : ""}`;
     download.download = "dossie-revisao-acesso.json";
     download.setAttribute("aria-label", `Baixar dossiê da revisão ${review.reference} em JSON${asOf ? ` até ${asOf}` : ""}`);
@@ -171,7 +177,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     submit.disabled = true;
     notice.textContent = "Consultando revisões…";
     try {
-      show(await api(`${base}?${params}&verificationAction=1`), params);
+      show(await api(`${base}?${params}&evidenceAction=1&verificationAction=1`), params);
     } catch (error) {
       notice.textContent = error.message;
     } finally {

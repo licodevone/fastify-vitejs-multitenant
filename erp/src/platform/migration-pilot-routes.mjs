@@ -1047,7 +1047,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/access-review/reviews', async (request, reply) => {
     const report = await listAccessReviews(pool, requireActor(request, { accessReview: true }), request.query);
-    if (request.query.verificationAction === '1') reply.header('Cache-Control', 'private, no-store');
+    if (request.query.evidenceAction === '1' || request.query.verificationAction === '1') reply.header('Cache-Control', 'private, no-store');
     return report;
   });
   app.get('/api/access-review/reviews/export', async (request, reply) => {

@@ -493,6 +493,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Câmbio. O painel e a exportação filtram cotações ainda sem parecer pela quantidade mínima de dias corridos em UTC, com suporte ao corte histórico.
 - Operação técnica. A cobertura de alertas de integração inclui versões devolvidas de janelas de corte da implantação, com deduplicação por filial e versão.
 
+- Estoque. A consulta de referências de custo de um ajuste filtra pelo recebimento exato e pela data de recebimento em UTC.
+- Contabilidade. Os registros de regras de pagamentos e vendas filtram pelo código exato da conta, preservando a vigência das versões.
+- Fiscal. A fila de publicações de teste mostra os totais por situação de todo o recorte, inclusive em consulta histórica.
+- Acessos. A fila e o dossiê informam se o perfil pode registrar a evidência externa de retirada e apontam o primeiro bloqueio.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

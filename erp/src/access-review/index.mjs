@@ -446,13 +446,15 @@ async function readAccessReviewRegistry(db, actor, {
 }
 
 export async function listAccessReviews(db, actor, selection) {
-  const { asOf, verificationAction } = selection ?? {};
+  const { asOf, evidenceAction, verificationAction } = selection ?? {};
   const diagnose = includeVerificationAction(actor, verificationAction);
+  const diagnoseEvidence = includeEvidenceAction(actor, evidenceAction);
   const projection = `${columns}, removal_recorded_at AS "removalRecordedAt", removal_verified_at AS "removalVerifiedAt"
     ${diagnose ? ', removal_recorded_by AS "removalRecordedBy"' : ''}`;
   const { filters, ...registry } = await readAccessReviewRegistry(db, actor, selection, projection,
     ({ removalRecordedAt, removalVerifiedAt, removalRecordedBy, ...row }) => ({ ...expose(row),
       ...(removalRecordedAt ? { removalRecordedAt } : {}), ...(removalVerifiedAt ? { removalVerifiedAt } : {}),
+      ...(diagnoseEvidence && row.decision === 'remove' ? { evidenceAction: describeRemovalEvidence(actor, row, removalRecordedAt, asOf) } : {}),
       ...(diagnose && row.decision === 'remove' ? { verificationAction: describeRemovalVerification(actor, row,
         removalRecordedBy, removalVerifiedAt, asOf) } : {}) }));
   return registry;
@@ -468,10 +470,11 @@ export async function exportAccessReviewRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...registry };
 }
 
-export async function exportAccessReview(db, actor, id, { asOf, verificationAction } = {}) {
+export async function exportAccessReview(db, actor, id, { asOf, evidenceAction, verificationAction } = {}) {
   authorize(actor);
   validateAccessReviewRegistryCutoff(asOf);
   const diagnose = includeVerificationAction(actor, verificationAction);
+  const diagnoseEvidence = includeEvidenceAction(actor, evidenceAction);
   const { rows: [row] } = await db.query(
     `WITH boundary AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff), visible AS (
       SELECT review.id, review.reference, review.reason, review.persona_id, review.grant_role, review.approval_limit_minor,
@@ -498,8 +501,28 @@ export async function exportAccessReview(db, actor, id, { asOf, verificationActi
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(review),
     ...(asOf === undefined ? {} : { asOf }),
     ...(removalRecordedAt ? { removalEvidence: { reference: removalReference, recordedBy: removalRecordedBy, recordedAt: removalRecordedAt } } : {}),
+    ...(diagnoseEvidence && review.decision === 'remove' ? { evidenceAction: describeRemovalEvidence(actor, review, removalRecordedAt, asOf) } : {}),
     ...(diagnose && review.decision === 'remove' ? { verificationAction: describeRemovalVerification(actor, review, removalRecordedBy, verifiedAt, asOf) } : {}),
     ...(verifiedAt ? { removalVerification: { note: verificationNote, verifiedBy, verifiedAt } } : {}) };
+}
+
+function includeEvidenceAction(actor, selection) {
+  if (selection === undefined) return false;
+  authorize(actor);
+  if (selection !== '1') fail(400, 'Use evidenceAction=1 para consultar a opção de registro.', 'INVALID_ACCESS_REMOVAL_EVIDENCE_ACTION');
+  return true;
+}
+
+function removalEvidenceBlocker(actor, review) {
+  if (actor.role !== requester) return 'ACCESS_REVIEW_DENIED';
+  if (review.decision !== 'remove') return 'ACCESS_REMOVAL_RECOMMENDATION_REQUIRED';
+  return [review.personaId, review.decidedBy].includes(actor.id) ? 'ACCESS_REMOVAL_SEGREGATION' : null;
+}
+
+function describeRemovalEvidence(actor, review, recordedAt, asOf) {
+  const blocker = asOf ? 'ACCESS_REMOVAL_HISTORICAL_READ_ONLY'
+    : removalEvidenceBlocker(actor, review) ?? (recordedAt ? 'ACCESS_REMOVAL_EVIDENCE_EXISTS' : null);
+  return { allowed: blocker === null, blocker };
 }
 
 export async function recordAccessRemovalEvidence(client, actor, id, input) {
@@ -508,14 +531,15 @@ export async function recordAccessRemovalEvidence(client, actor, id, input) {
     fail(400, 'Informe somente a referência da evidência de retirada.', 'INVALID_ACCESS_REMOVAL_EVIDENCE');
   }
   const reference = text(input.reference, 'a referência da evidência de retirada', 120);
-  const { rows: [review] } = await client.query(`SELECT decision, persona_id, decided_by FROM erp_access_review
+  const { rows: [review] } = await client.query(`SELECT decision, persona_id AS "personaId", decided_by AS "decidedBy" FROM erp_access_review
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, [...scope(actor), reviewId(id)]);
   if (!review) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
-  if (review.decision !== 'remove') {
-    fail(409, 'O registro exige uma recomendação de retirada.', 'ACCESS_REMOVAL_RECOMMENDATION_REQUIRED');
+  const blocker = removalEvidenceBlocker(actor, review);
+  if (blocker === 'ACCESS_REMOVAL_RECOMMENDATION_REQUIRED') {
+    fail(409, 'O registro exige uma recomendação de retirada.', blocker);
   }
-  if (actor.id === review.persona_id || actor.id === review.decided_by) {
-    fail(403, 'O registro exige uma pessoa distinta do titular e de quem emitiu o parecer.', 'ACCESS_REMOVAL_SEGREGATION');
+  if (blocker === 'ACCESS_REMOVAL_SEGREGATION') {
+    fail(403, 'O registro exige uma pessoa distinta do titular e de quem emitiu o parecer.', blocker);
   }
   const { rows: [evidence] } = await client.query(`INSERT INTO erp_access_removal_evidence (review_id, reference, recorded_by)
     VALUES ($1, $2, $3) ON CONFLICT (review_id) DO NOTHING

@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { readTracedAdjustment } from './adjustment-review.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -35,7 +36,9 @@ function summarizeReference({ receipt, purchaseId, currency, entryId, ledgerMatc
     indicativeValueMinor: status === 'CONFIRMED_REFERENCE' ? String(line.unitPrice * adjustmentQuantity) : null };
 }
 
-async function readReferences(db, actor, adjustment, { purchaseId, receiptId = null, includeReversed = false, currency } = {}) {
+async function readReferences(db, actor, adjustment, {
+  purchaseId, receiptId = null, includeReversed = false, currency, receivedFrom, receivedTo,
+} = {}) {
   const { rows } = await db.query(`
     WITH candidates AS (
       SELECT purchase.id, purchase.snapshot->>'currency' AS currency, receipt,
@@ -47,6 +50,8 @@ async function readReferences(db, actor, adjustment, { purchaseId, receiptId = n
         AND (receipt->>'status' = 'RECORDED' OR ($8::boolean AND receipt->>'status' = 'REVERSED'))
         AND ($9::text IS NULL OR purchase.snapshot->>'currency' = $9)
         AND (receipt->>'occurredAt')::timestamptz <= $4::timestamptz
+        AND ($10::date IS NULL OR (receipt->>'occurredAt')::timestamptz >= ($10::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($11::date IS NULL OR (receipt->>'occurredAt')::timestamptz < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND receipt->'items' @> jsonb_build_array(jsonb_build_object('sku', $3::text))
       ORDER BY received_at DESC, purchase.id, receipt->>'id' LIMIT $6
     )
@@ -78,7 +83,7 @@ async function readReferences(db, actor, adjustment, { purchaseId, receiptId = n
     ) ledger ON true
     ORDER BY candidate.received_at DESC, candidate.id, candidate.receipt->>'id'`,
   [actor.companyId, actor.branchId, adjustment.sku, adjustment.approvedAt, purchaseId ?? null, pageSize + 1, receiptId,
-    includeReversed, currency ?? null]);
+    includeReversed, currency ?? null, receivedFrom ?? null, receivedTo ?? null]);
   const adjustmentQuantity = BigInt(adjustment.expectedDelta);
   return rows.map(row => {
     const reference = summarizeReference(row, adjustment.sku, adjustmentQuantity);
@@ -106,9 +111,23 @@ function validPurchaseId(purchaseId) {
   return typeof purchaseId === 'string' && purchaseId.length === 36 && uuid.test(purchaseId);
 }
 
-export async function readInventoryAdjustmentCostSources(db, actor, countId, { purchaseId, currency, includeReversed } = {}) {
+function validReceiptId(receiptId) {
+  return typeof receiptId === 'string' && receiptId.length > 0 && receiptId.length <= 120
+    && !receiptId.includes('\0') && receiptId === receiptId.trim();
+}
+
+export async function readInventoryAdjustmentCostSources(db, actor, countId, {
+  purchaseId, receiptId, currency, includeReversed, receivedFrom, receivedTo,
+} = {}) {
   if (purchaseId !== undefined && !validPurchaseId(purchaseId)) {
     fail(400, 'Informe um identificador válido para o pedido de compra.', 'INVALID_INVENTORY_COST_SOURCE_PURCHASE');
+  }
+  if (receiptId !== undefined && !validReceiptId(receiptId)) {
+    fail(400, 'Informe o identificador exato do recebimento.', 'INVALID_INVENTORY_COST_SOURCE_RECEIPT');
+  }
+  if ((receivedFrom !== undefined && !isBusinessDate(receivedFrom)) || (receivedTo !== undefined && !isBusinessDate(receivedTo))
+    || (receivedFrom && receivedTo && receivedFrom > receivedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de recebimento em UTC.', 'INVALID_INVENTORY_COST_SOURCE_DATE_RANGE');
   }
   if (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_INVENTORY_COST_SOURCE_CURRENCY');
@@ -117,17 +136,20 @@ export async function readInventoryAdjustmentCostSources(db, actor, countId, { p
     fail(400, 'Use includeReversed=1 para consultar também as origens estornadas.', 'INVALID_INVENTORY_COST_SOURCE_HISTORY');
   }
   const adjustment = await readTracedAdjustment(db, actor, countId);
-  const references = await readReferences(db, actor, adjustment, { purchaseId, currency, includeReversed: includeReversed === '1' });
+  const references = await readReferences(db, actor, adjustment, {
+    purchaseId, receiptId, currency, includeReversed: includeReversed === '1', receivedFrom, receivedTo,
+  });
   return { schemaVersion: 1, mode: 'PURCHASE_RECEIPT_REFERENCE', countId: adjustment.countId, sku: adjustment.sku,
     cutoffAt: adjustment.approvedAt, quantityDelta: adjustment.expectedDelta, purchaseId: purchaseId?.toLowerCase() ?? null,
     ...(currency === undefined ? {} : { currency }), ...(includeReversed === '1' ? { includeReversed: true } : {}),
+    ...(receiptId === undefined ? {} : { receiptId }), ...(receivedFrom === undefined ? {} : { receivedFrom }),
+    ...(receivedTo === undefined ? {} : { receivedTo }),
     references: references.slice(0, pageSize), truncated: references.length > pageSize };
 }
 
 export async function verifyInventoryAdjustmentReceiptSource(client, actor, adjustment, source) {
   const { purchaseId, receiptId } = source ?? {};
-  if (!validPurchaseId(purchaseId) || typeof receiptId !== 'string' || !receiptId.trim() || receiptId.length > 120
-    || receiptId.includes('\0') || receiptId !== receiptId.trim()) {
+  if (!validPurchaseId(purchaseId) || !validReceiptId(receiptId)) {
     fail(400, 'Informe o pedido e o identificador exato do recebimento.', 'INVALID_INVENTORY_COST_SOURCE_RECEIPT');
   }
   // A reversão do recebimento altera o pedido sob a mesma trava.

@@ -87,7 +87,7 @@ async function findPublication(db, scopeKeys, id, lock = false) {
 }
 
 async function readTaxCatalogPublications(db, actor, {
-  ruleVersionId, status, regulatoryChangeId, reference, cursor, limit, asOf, reviewedFrom, reviewedTo, reviewAction,
+  ruleVersionId, status, regulatoryChangeId, reference, cursor, limit, asOf, reviewedFrom, reviewedTo, reviewAction, summary,
 } = {}) {
   const params = scope(actor);
   const version = ruleVersionId === undefined ? null : identifier(ruleVersionId).toLowerCase();
@@ -104,13 +104,17 @@ async function readTaxCatalogPublications(db, actor, {
   }
   validateCutoff(asOf);
   validateReviewAction(reviewAction);
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar as contagens de publicação.', 'TAX_CATALOG_PUBLICATION_INVALID_SUMMARY');
+  }
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
     || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido de datas do parecer em UTC.', 'TAX_CATALOG_PUBLICATION_INVALID_REVIEW_RANGE');
   }
   const cutoffEnd = utcDayEnd('$9');
   const cutoff = asOf && cutoffEnd;
-  const { rows } = await db.query(`${publicationProjection(cutoff)} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
+  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
+    ${publicationProjection(cutoff)} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
     AND ($4::text IS NULL OR (${publicationStatus(cutoff)}) = $4)
     AND ($6::uuid IS NULL OR publication.regulatory_change_id = $6)
     AND ($7::text IS NULL OR strpos(lower(publication.reference), lower($7)) > 0)
@@ -118,21 +122,34 @@ async function readTaxCatalogPublications(db, actor, {
     AND ($10::date IS NULL OR publication.reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
     AND ($11::date IS NULL OR publication.reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
     AND (($10::date IS NULL AND $11::date IS NULL) OR $9::date IS NULL OR publication.reviewed_at < ${cutoffEnd})
-    AND ($8::uuid IS NULL OR (publication.created_at, publication.id) < (
+  ), page AS (
+    SELECT * FROM scoped WHERE ($8::uuid IS NULL OR ("createdAt", id) < (
       SELECT anchor.created_at, anchor.id FROM erp_tax_catalog_publication anchor
       WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $8
         ${asOf ? `AND anchor.created_at < ${cutoffEnd}` : ''}
     ))
-    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [
+    ORDER BY "createdAt" DESC, id DESC LIMIT $5
+  )
+  SELECT page.*, totals.summary FROM (
+    SELECT CASE WHEN $12::boolean THEN (
+      SELECT jsonb_build_object('total', count(*)::text,
+        'pending', (count(*) FILTER (WHERE status = 'PENDING'))::text,
+        'confirmed', (count(*) FILTER (WHERE status = 'CONFIRMED'))::text,
+        'rejected', (count(*) FILTER (WHERE status = 'REJECTED'))::text)
+      FROM scoped
+    ) END AS summary
+  ) totals LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
     ...params, version, status ?? null, size + 1, change ?? null, term ?? null, after ?? null,
-    asOf ?? null, reviewedFrom ?? null, reviewedTo ?? null,
+    asOf ?? null, reviewedFrom ?? null, reviewedTo ?? null, summary === '1',
   ]);
   const filters = { ruleVersionId: version,
-    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after, asOf, reviewedFrom, reviewedTo, reviewAction,
+    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after, asOf, reviewedFrom, reviewedTo, reviewAction, summary,
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
-  const publications = rows.slice(0, size).map(publication => withReviewAction(actor, publication, reviewAction, asOf));
+  const publications = rows[0].id === null ? [] : rows.slice(0, size)
+    .map(({ summary: _summary, ...publication }) => withReviewAction(actor, publication, reviewAction, asOf));
   const truncated = rows.length > size;
-  return { filters, registry: { publications, truncated, ...(truncated ? { nextCursor: publications.at(-1).id } : {}) } };
+  return { filters, registry: { publications, truncated, ...(truncated ? { nextCursor: publications.at(-1).id } : {}),
+    ...(summary === '1' ? { summary: rows[0].summary } : {}) } };
 }
 
 export async function listTaxCatalogPublications(db, actor, selection) {

@@ -82,6 +82,13 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
       assert.equal(olderDecision.filteredCount, '1');
       assert.equal(olderDecision.reviewedFrom, asOf);
       assert.deepEqual(olderDecision.rules.map(({ id, current }) => [id, current]), [[original, false]]);
+      const accountSelection = { account: 'SALES-LOCAL', status: 'APPROVED', limit: 1 };
+      const accountPage = await listSalesRevenueRules(client, controller, accountSelection);
+      assert.deepEqual([accountPage.account, accountPage.filteredCount, accountPage.nextCursor], ['SALES-LOCAL', '1', null]);
+      assert.deepEqual(accountPage.rules.map(({ id, current }) => [id, current]), [[original, false]]);
+      assert.equal((await listSalesRevenueRules(client, controller, { ...accountSelection, asOf })).rules[0].current, true);
+      await assert.rejects(listSalesRevenueRules(client, controller, { ...accountSelection, cursor: revised }),
+        { code: 'INVALID_POSTING_RULE_CURSOR' });
       const beforeRevision = await listSalesRevenueRules(client, controller, { ...reviewWindow, asOf });
       assert.deepEqual(beforeRevision.rules.map(({ id, current }) => [id, current]), [[original, true]]);
       assert.deepEqual((await listSalesRevenueRules(client, controller, { asOf, reviewedFrom: '2025-02-03' })).rules, []);
@@ -226,6 +233,8 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   assert.equal(replaced.journal.at(-1).revenueRuleId, replacement.id);
   const list = await listSalesRevenueRules(db, controller, { currency: 'BRL' });
   assert.deepEqual(list.rules.map(row => [row.id, row.current]), [[replacement.id, true], [rejected.id, false], [first.id, false]]);
+  assert.deepEqual((await listSalesRevenueRules(db, controller, { account: 'RETURNS-WHOLESALE' })).rules.map(row => row.id),
+    [replacement.id]);
   const diagnosis = await diagnoseSalesRevenueRules(db, controller);
   assert.deepEqual(diagnosis.operations.map(row => [row.currency, row.ruleId]), [['BRL', replacement.id], [null, null]]);
   assert.deepEqual(diagnosis.operations[0].returns, { code: 'RETURNS-WHOLESALE', issues: [] });

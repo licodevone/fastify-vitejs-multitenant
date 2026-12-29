@@ -224,6 +224,17 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       ['R-3', 'LEDGER_MISMATCH', null], ['R-4', 'INCOMPLETE_RECEIPT', null],
     ]);
     assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId, currency: 'USD' })).references, []);
+    const selection = { purchaseId, receiptId: 'R-4', receivedFrom: '2026-12-20', receivedTo: '2026-12-20' };
+    const selected = await readInventoryAdjustmentCostSources(db, actor, trace, selection);
+    assert.deepEqual(selected.references, report.references.filter(row => row.receiptId === selection.receiptId));
+    assert.deepEqual(Object.fromEntries(Object.keys(selection).map(key => [key, selected[key]])), selection);
+    assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { ...selection, receivedFrom: undefined,
+      receivedTo: '2026-12-19' })).references, []);
+    assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { ...selection, receiptId: 'R-5' })).references, []);
+    await assert.rejects(readInventoryAdjustmentCostSources(db, actor, trace, { receiptId: ' R-4' }),
+      { code: 'INVALID_INVENTORY_COST_SOURCE_RECEIPT' });
+    await assert.rejects(readInventoryAdjustmentCostSources(db, actor, trace, { ...selection, receivedFrom: '2026-12-21' }),
+      { code: 'INVALID_INVENTORY_COST_SOURCE_DATE_RANGE' });
     await assert.rejects(readInventoryAdjustmentCostSources(db, actor, trace, { currency: 'brl' }),
       { code: 'INVALID_INVENTORY_COST_SOURCE_CURRENCY' });
     await assert.rejects(readInventoryAdjustmentCostSources(db, actor, trace, { includeReversed: '0' }),

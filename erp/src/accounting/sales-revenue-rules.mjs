@@ -48,14 +48,15 @@ async function requireCashAccount(client, companyId, account, operation) {
     `SALES_REVENUE_RULE_INVALID_${operation}_ACCOUNT`);
 }
 
-export async function listSalesRevenueRules(db, actor, { currency, status, asOf, reviewedFrom, reviewedTo, limit, cursor } = {}) {
+export async function listSalesRevenueRules(db, actor, { currency, status, account, asOf, reviewedFrom, reviewedTo, limit, cursor } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if ((currency !== undefined && !validCurrency(currency)) || (status !== undefined && !statuses.has(status))) {
     fail(400, 'Informe moeda e situação válidas.', 'SALES_REVENUE_RULE_INVALID_FILTERS');
   }
-  const selection = { currency, status, asOf, reviewedFrom, reviewedTo, limit, cursor };
-  const register = await readPostingRuleRegister(db, keys, selection, 'erp_sales_revenue_rule', accounts);
-  return { ...register, ...(asOf === undefined ? {} : { asOf }),
+  const selection = { currency, status, account, asOf, reviewedFrom, reviewedTo, limit, cursor };
+  const register = await readPostingRuleRegister(db, keys, selection, 'erp_sales_revenue_rule', accounts,
+    ['revenue_account', 'return_account', 'collection_account', 'refund_account']);
+  return { ...register, ...(account === undefined ? {} : { account }), ...(asOf === undefined ? {} : { asOf }),
     ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }) };
 }
 

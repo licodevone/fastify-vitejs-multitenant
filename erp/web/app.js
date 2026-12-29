@@ -354,7 +354,8 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.crossBorderSources = { ...data, evidence };
   } else if (view === "revisao-acessos") {
-    const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews?limit=50&verificationAction=1")]);
+    const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"),
+      api("/api/access-review/reviews?limit=50&evidenceAction=1&verificationAction=1")]);
     if (version !== state.selectionVersion) return;
     state.accessReview = { grants, registry };
   } else if (view === "indicadores") {
@@ -5063,6 +5064,7 @@ function renderSalesRevenueRules() {
   const simulation = renderSalesRevenueSimulation(path, labels, accountCell);
   output.setAttribute("aria-live", "polite");
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
+    field("account", "Código da conta configurada", { optional: true, maxLength: 40 }),
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("asOf", "Data de corte em UTC", { type: "date", optional: true }),
     field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
@@ -5081,7 +5083,7 @@ function renderSalesRevenueRules() {
     submit.disabled = true;
     output.textContent = "Consultando regras…";
     const query = new URLSearchParams(selection ?? [...new FormData(form)].map(([key, value]) =>
-      [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+      [key, ["currency", "account"].includes(key) ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
     query.set("limit", "50");
     const historical = query.has("asOf");
     simulation.panel.hidden = historical;
@@ -5383,6 +5385,7 @@ function renderPurchasePaymentRules() {
   const submit = element("button", "Consultar regras", "secondary");
   submit.type = "submit";
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
+    field("account", "Código da conta de crédito", { optional: true, maxLength: 40 }),
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("asOf", "Data de corte em UTC", { type: "date", optional: true }),
     field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
@@ -5399,7 +5402,7 @@ function renderPurchasePaymentRules() {
     submit.disabled = true;
     output.textContent = "Consultando regras…";
     const query = new URLSearchParams(selection ?? [...new FormData(form)].map(([key, value]) =>
-      [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+      [key, ["currency", "account"].includes(key) ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
     query.set("limit", "50");
     const historical = query.has("asOf");
     try {

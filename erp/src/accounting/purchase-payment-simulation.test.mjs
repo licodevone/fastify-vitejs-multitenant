@@ -36,6 +36,8 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
     const controller = { companyId: 'co', branchId: 'main', id: 'controller', role: 'controller' };
     await assert.rejects(listPurchasePaymentRules(null, controller, { asOf: '2025-02-30' }),
       { code: 'INVALID_POSTING_RULE_CUTOFF' });
+    await assert.rejects(listPurchasePaymentRules(null, controller, { account: 'BANK LOCAL' }),
+      { code: 'INVALID_POSTING_RULE_ACCOUNT_FILTER' });
     await assert.rejects(listPurchasePaymentRules(null, { ...controller, role: 'treasury' }, { asOf: '2025-02-28' }),
       { code: 'PURCHASE_PAYMENT_RULE_DENIED' });
     await transaction(db, async client => {
@@ -64,6 +66,12 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
         limit: '1', asOf: '2025-03-02', cursor: approvedId,
       });
       assert.deepEqual([paymentTail.filteredCount, paymentTail.nextCursor, paymentTail.rules[0].id], ['2', null, id]);
+      const byAccount = await listPurchasePaymentRules(client, controller, { limit: 1, account: 'BANK-LOCAL', asOf: '2025-03-02' });
+      assert.equal(byAccount.filters.account, 'BANK-LOCAL');
+      assert.deepEqual([byAccount.filteredCount, byAccount.nextCursor, byAccount.rules], ['2', approvedId, paymentPage.rules]);
+      assert.deepEqual((await listPurchasePaymentRules(client, controller, { limit: 1, account: 'BANK' })).rules, []);
+      assert.deepEqual((await listPurchasePaymentRules(client, { ...controller, branchId: 'other' },
+        { limit: 1, account: 'BANK-LOCAL' })).rules, []);
       const beforeApproval = await diagnosePurchasePaymentRules(client, controller, { asOf: '2025-03-01', currency: 'BRL' });
       assert.deepEqual(beforeApproval, { schemaVersion: 1, currency: 'BRL', asOf: '2025-03-01', accountBasis: 'CURRENT_CHART',
         current: [{ ruleId: null, currency: 'BRL', credit: { code: 'BANK', issues: [] },

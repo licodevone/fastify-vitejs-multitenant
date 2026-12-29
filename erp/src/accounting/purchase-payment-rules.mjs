@@ -44,14 +44,15 @@ async function requireCreditAccount(client, companyId, code) {
   }
 }
 
-export async function listPurchasePaymentRules(db, actor, { currency, status, asOf, reviewedFrom, reviewedTo, limit, cursor } = {}) {
+export async function listPurchasePaymentRules(db, actor, { currency, status, account, asOf, reviewedFrom, reviewedTo, limit, cursor } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if ((currency !== undefined && !validCurrency(currency)) || (status !== undefined && !statuses.includes(status))) {
     fail(400, 'Informe moeda e situação válidas.', 'INVALID_PURCHASE_PAYMENT_RULE_FILTER');
   }
-  const selection = { currency, status, asOf, reviewedFrom, reviewedTo, limit, cursor };
-  const register = await readPostingRuleRegister(db, keys, selection, 'erp_purchase_payment_rule', accounts);
+  const selection = { currency, status, account, asOf, reviewedFrom, reviewedTo, limit, cursor };
+  const register = await readPostingRuleRegister(db, keys, selection, 'erp_purchase_payment_rule', accounts, ['credit_account']);
   return { schemaVersion: 1, filters: { currency: currency ?? null, status: status ?? null,
+    ...(account === undefined ? {} : { account }),
     ...(asOf === undefined ? {} : { asOf }),
     ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }) }, ...register };
 }

@@ -1828,6 +1828,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const costSourceFile = await app.inject({ url: `${costSourcePath}&download=1`, headers: { cookie: controller } });
   assert.equal(costSourceFile.headers['content-disposition'], 'attachment; filename="referencias-custo-ajuste.json"');
   assert.deepEqual(costSourceFile.json(), costSources);
+  const exactCostSourcePath = `${costSourcePath}&receiptId=R-100`;
+  const exactCostSource = await get(exactCostSourcePath, controller);
+  assert.deepEqual(exactCostSource.references, costSources.references);
+  assert.deepEqual(await get(`${exactCostSourcePath}&download=1`, controller), exactCostSource);
+  assert.deepEqual((await get(`${costSourcePath}&receiptId=R-999`, controller)).references, []);
   const costSourceHistoryPath = `${costSourcePath}&currency=BRL&includeReversed=1`;
   const costSourceHistory = await get(costSourceHistoryPath, controller);
   assert.deepEqual(costSourceHistory, { ...costSources, currency: 'BRL', includeReversed: true });
@@ -7387,6 +7392,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(publicationConfirmed.statusCode, 200, publicationConfirmed.payload);
   const publicationRegistry = await get(`${catalogPublicationPath}?ruleVersionId=${publicationInput.ruleVersionId}`, controller);
+  const publicationSummaryQuery = `ruleVersionId=${publicationInput.ruleVersionId}&summary=1&limit=1`;
+  const publicationSummaryPage = await get(`${catalogPublicationPath}?${publicationSummaryQuery}`, controller);
+  assert.equal(publicationSummaryPage.publications.length, 1);
+  assert.deepEqual(publicationSummaryPage.summary, { total: '2', pending: '0', confirmed: '1', rejected: '1' });
+  const nextPublicationSummary = `${publicationSummaryQuery}&cursor=${publicationSummaryPage.nextCursor}`;
+  assert.deepEqual((await get(`${catalogPublicationPath}/export?${nextPublicationSummary}`, controller)).summary,
+    publicationSummaryPage.summary);
   assert.equal(publicationRegistry.publications[0].status, 'CONFIRMED');
   assert.equal(publicationRegistry.publications[0].environment, 'sandbox');
   const publicationExportPath = `${catalogPublicationPath}/export?ruleVersionId=${publicationInput.ruleVersionId}`;
@@ -9193,6 +9205,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(salesRulePage.rules[0].id, simulationRule.json().rule.id);
   assert.equal(salesRulePage.filteredCount, '1');
   assert.deepEqual(await get(`${salesRulePagePath}&download=1`, controller), salesRulePage);
+  const salesRuleAccountPage = await get(`${salesRulePagePath}&account=SALES_RETURNS`, controller);
+  assert.deepEqual(salesRuleAccountPage, { ...salesRulePage, account: 'SALES_RETURNS' });
+  assert.deepEqual(await get(`${salesRulePagePath}&account=SALES_RETURNS&download=1`, controller), salesRuleAccountPage);
+  assert.equal((await get(`${salesRulePagePath}&account=OTHER`, controller)).filteredCount, '0');
   assert.equal((await get(`${salesRulePagePath}&cursor=${randomUUID()}`, controller, 400)).code, 'INVALID_POSTING_RULE_CURSOR');
   const salesSimulationPath = `${salesSimulationRulesPath}/${simulationRule.json().rule.id}/simulation?amountMinor=1250`;
   await get(salesSimulationPath, warehouse, 403);
@@ -10520,6 +10536,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const pendingRemovalRegistry = await get(removalRegistryPath, accessReviewer);
   assert.deepEqual(pendingRemovalRegistry.removalSummary, { pending: '1', recorded: '0' });
   assert.equal(pendingRemovalRegistry.total, '1');
+  const evidenceActionPath = `${accessUrl}?id=${review.id}&evidenceAction=1`;
+  const evidenceActionResponse = await app.inject({ url: evidenceActionPath, headers: { cookie: accessRequester } });
+  assert.equal(evidenceActionResponse.statusCode, 200, evidenceActionResponse.payload);
+  assert.equal(evidenceActionResponse.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(evidenceActionResponse.json().reviews[0].evidenceAction, { allowed: true, blocker: null });
+  assert.deepEqual((await get(`${reviewedAccessPath}?evidenceAction=1`, accessRequester)).evidenceAction,
+    { allowed: true, blocker: null });
   const removalFollowUpPath = `${accessFollowUpPath}${accessDecisionQuery}&removalDeadlineDays=0&latestRemovalEvidence=`;
   const overdueWithdrawal = await get(`${removalFollowUpPath}OVERDUE`, accessReviewer);
   assert.deepEqual(overdueWithdrawal.summary.removalSummary, { pending: 1, recorded: 0, overdue: 1, awaitingVerification: 0, verified: 0 });
@@ -10529,6 +10552,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(removalEvidenceResponse.statusCode, 201, removalEvidenceResponse.payload);
   const { removalEvidence } = removalEvidenceResponse.json();
   assert.equal(removalEvidence.reference, removalEvidenceInput.reference);
+  assert.equal((await get(evidenceActionPath, accessRequester)).reviews[0].evidenceAction.blocker, 'ACCESS_REMOVAL_EVIDENCE_EXISTS');
   const recordedWithdrawal = await get(`${removalFollowUpPath}RECORDED&download=1`, accessReviewer);
   assert.deepEqual(recordedWithdrawal.summary.removalSummary, { pending: 0, recorded: 1, overdue: 0, awaitingVerification: 1, verified: 0 });
   assert.deepEqual(recordedWithdrawal.entries[0].removalFollowUp,

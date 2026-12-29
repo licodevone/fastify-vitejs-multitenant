@@ -288,6 +288,19 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     assert.equal(historicalPublication.status, 'PENDING');
     assert.deepEqual([historicalPublication.reviewedBy, historicalPublication.reviewedAt, historicalPublication.reviewReason], [null, null, null]);
     assert.equal(historicalDossier.linkedRegulatoryChange.status, 'APPROVED');
+    const summarySelection = { ...beforeReview, reference: 'PUB-UTC-', summary: '1', limit: 1 };
+    const summaryPage = await listTaxCatalogPublications(db, publishingReviewer, summarySelection);
+    assert.equal(summaryPage.publications.length, 1);
+    assert.ok(summaryPage.nextCursor);
+    assert.deepEqual(summaryPage.summary, { total: '4', pending: '3', confirmed: '0', rejected: '1' });
+    const summaryNext = { ...summarySelection, cursor: summaryPage.nextCursor };
+    assert.deepEqual((await exportTaxCatalogPublications(db, publishingReviewer, summaryNext)).summary, summaryPage.summary);
+    assert.deepEqual((await listTaxCatalogPublications(db, publishingReviewer, { ...summarySelection, status: 'PENDING' })).summary,
+      { total: '3', pending: '3', confirmed: '0', rejected: '0' });
+    assert.deepEqual(await listTaxCatalogPublications(db, publishingReviewer, { ...summarySelection, status: 'CONFIRMED' }),
+      { publications: [], truncated: false, summary: { total: '0', pending: '0', confirmed: '0', rejected: '0' } });
+    await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { summary: 'true' }),
+      { code: 'TAX_CATALOG_PUBLICATION_INVALID_SUMMARY' });
     const app = Fastify();
     t.after(() => app.close());
     registerReviewRoutes(app, db, { requireActor: () => publishingReviewer });

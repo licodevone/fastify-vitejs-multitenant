@@ -3,8 +3,13 @@ import { fail } from '../platform/errors.mjs';
 
 const defaultLimit = 100;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 
-export async function readPostingRuleRegister(db, keys, { currency, status, asOf, reviewedFrom, reviewedTo, limit, cursor }, table, accounts) {
+export async function readPostingRuleRegister(db, keys, { currency, status, account, asOf, reviewedFrom, reviewedTo, limit, cursor },
+  table, accounts, accountColumns) {
+  if (account !== undefined && (typeof account !== 'string' || account !== account.trim() || !accountCode.test(account))) {
+    fail(400, 'Informe um código de conta contábil válido.', 'INVALID_POSTING_RULE_ACCOUNT_FILTER');
+  }
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_POSTING_RULE_CUTOFF');
   }
@@ -35,6 +40,7 @@ export async function readPostingRuleRegister(db, keys, { currency, status, asOf
     SELECT * FROM ranked WHERE ($4::text IS NULL OR visible_status = $4)
       AND ($8::date IS NULL OR (review_visible AND reviewed_at >= ($8::date::timestamp AT TIME ZONE 'UTC')))
       AND ($9::date IS NULL OR (review_visible AND reviewed_at < (($9::date + 1)::timestamp AT TIME ZONE 'UTC')))
+      AND ($10::text IS NULL OR $10 IN (${accountColumns.join(', ')}))
   ), anchor AS (
     SELECT sequence FROM selected WHERE id = $6::uuid
   ), page AS (
@@ -51,7 +57,7 @@ export async function readPostingRuleRegister(db, keys, { currency, status, asOf
     FROM selected
   )
   SELECT page.*, summary.* FROM summary LEFT JOIN page ON true ORDER BY page.sequence DESC`,
-  [...keys, currency ?? null, status ?? null, asOf ?? null, cursor ?? null, size + 1, reviewedFrom ?? null, reviewedTo ?? null]);
+  [...keys, currency ?? null, status ?? null, asOf ?? null, cursor ?? null, size + 1, reviewedFrom ?? null, reviewedTo ?? null, account ?? null]);
   const { filteredCount, cursorFound } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor do recorte de regras consultado.', 'INVALID_POSTING_RULE_CURSOR');
   const truncated = rows.length > size;

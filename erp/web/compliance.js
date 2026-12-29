@@ -37,14 +37,14 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
   async function showPublications(rule) {
     const version = ++detailVersion;
     const path = `${base}/publications`;
-    const filters = new URLSearchParams({ ruleVersionId: rule.id, reviewAction: "1" });
+    const filters = new URLSearchParams({ ruleVersionId: rule.id, reviewAction: "1", summary: "1" });
     detail.textContent = "Consultando publicações no ambiente de teste…";
     try {
       const registry = await api(`${path}?${filters}`);
       if (detailVersion !== version) return;
       detail.replaceChildren(element("h3", `${rule.ruleKey} · versão ${rule.version} · Publicação de teste`));
       const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-      if (actor.role === "tax_rule_maker" && !registry.publications.some(row => row.status !== "REJECTED")) {
+      if (actor.role === "tax_rule_maker" && registry.summary.pending === "0" && registry.summary.confirmed === "0") {
         detail.append(button("Solicitar revisão da publicação de teste", () => openOperationalForm("Registrar publicação de teste", path, [
           { name: "reference", label: "Identificação da publicação", options: { maxLength: 120 } },
           { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
@@ -80,13 +80,14 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
       const feedback = element("p");
       feedback.setAttribute("role", "status");
       const results = element("div");
-      function show({ publications, nextCursor }, params) {
+      function show({ publications, nextCursor, summary }, params) {
         const asOf = params.get("asOf");
         results.replaceChildren(publications.length
           ? makeTable(["Publicação", "Evidência", "Registro regulatório", "Situação", "Justificativa", "Parecer", "Ações"],
             publications.map(row => publicationRow(row, asOf)))
           : element("p", "Nenhuma publicação de teste neste recorte."));
         if (asOf) results.prepend(element("p", `Situação ao fim de ${asOf} (UTC).`));
+        results.prepend(element("p", `${summary.total} no recorte · ${summary.pending} em revisão · ${summary.confirmed} confirmadas · ${summary.rejected} rejeitadas.`));
         const navigation = element("div", undefined, "filter");
         if (params.has("cursor")) {
           const first = new URLSearchParams(params);

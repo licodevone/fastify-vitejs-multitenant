@@ -22,6 +22,8 @@ A fila e a exportação também aceitam UUID do registro regulatório vinculado 
 
 Use `reviewAction=1` na fila e nos dois downloads para incluir `reviewAction.allowed` e `reviewAction.blocker` em cada publicação. O diagnóstico considera o papel do usuário, a autoria, a situação da publicação e o corte histórico. O painel usa essa informação para mostrar as ações disponíveis. Uma consulta com `asOf` é somente leitura. A confirmação e a rejeição voltam a validar as permissões e a situação da publicação no momento da decisão.
 
+Use `summary=1` na fila e na exportação da página para contar publicações em revisão, confirmadas e rejeitadas. Os números são inteiros em texto e abrangem o recorte filtrado inteiro, antes do cursor e do limite. Com `asOf`, cada publicação é contada na situação observada ao fim da data de corte UTC.
+
 A listagem e a exportação aceitam `limit` de 1 a 100 (padrão 100). Quando há mais registros, `nextCursor` contém o UUID da última publicação da página. Envie esse valor em `cursor` com os mesmos filtros para consultar a página seguinte. A data de criação e o UUID determinam a ordem decrescente. O cursor é resolvido na empresa e filial da consulta, e a exportação acompanha a página exibida.
 
 Use `asOf=AAAA-MM-DD` para consultar as publicações criadas até o fim daquela data em UTC. O filtro `status` usa a situação naquele dia. Uma publicação revisada depois do corte aparece como pendente, com os campos de revisão vazios. O painel histórico mantém a data de corte no download da fila e de cada dossiê. O dossiê inclui a data em `asOf` e reflete a situação da publicação e do registro regulatório vinculado naquele dia.

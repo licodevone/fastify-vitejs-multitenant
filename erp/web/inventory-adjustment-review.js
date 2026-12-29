@@ -906,6 +906,9 @@ function renderCostSources(adjustmentPath, { actor, api, element, field, button,
   const submit = element('button', 'Consultar recebimentos', 'secondary');
   submit.type = 'submit';
   form.append(field('purchaseId', 'Identificador do pedido de compra', { optional: true, maxLength: 36 }),
+    field('receiptId', 'Identificador do recebimento', { optional: true, maxLength: 120 }),
+    field('receivedFrom', 'Data inicial do recebimento (UTC)', { optional: true, type: 'date' }),
+    field('receivedTo', 'Data final do recebimento (UTC)', { optional: true, type: 'date' }),
     field('currency', 'Moeda (ex.: BRL)', { optional: true, maxLength: 3 }),
     field('includeReversed', 'Origens de custo', { optional: true, choices: [['', 'Recebimentos vigentes'], ['1', 'Incluir origens estornadas']] }), submit);
   const output = element('div');
@@ -935,7 +938,7 @@ function renderCostSources(adjustmentPath, { actor, api, element, field, button,
               'A controladoria revisa a referência documental antes de aprová-la.',
               { receiptSource: { purchaseId: row.purchaseId, receiptId: row.receiptId } })) : '—']))
         : element('p', 'Nenhum recebimento no recorte do SKU até a aprovação da contagem.'), download);
-      if (report.truncated) output.append(element('p', 'Exibindo os 50 recebimentos mais recentes. Informe o pedido ou a moeda para restringir a consulta.'));
+      if (report.truncated) output.append(element('p', 'Exibindo os 50 recebimentos mais recentes. Refine os filtros para encontrar outros recebimentos.'));
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
