@@ -9533,9 +9533,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashEntriesDownload.statusCode, 200, cashEntriesDownload.payload);
   assert.equal(cashEntriesDownload.headers['content-disposition'], 'attachment; filename="partidas-caixa.json"');
   assert.deepEqual(cashEntriesDownload.json(), cashEntries);
-  const cashOccurrenceDay = cashEntries.entries[0].occurredAt.slice(0, 10);
+  const cashOccurrenceDay = '2027-01-01';
   const cashOccurrencePath = `${cashEntriesPath}&occurredFrom=${cashOccurrenceDay}&occurredTo=${cashOccurrenceDay}`;
   const cashOccurrencePage = await get(cashOccurrencePath, controller);
+  assert.equal(cashOccurrencePage.occurredFrom, cashOccurrenceDay);
+  assert.equal(cashOccurrencePage.occurredTo, cashOccurrenceDay);
   assert.deepEqual(cashOccurrencePage.entries, cashEntries.entries.filter(entry => entry.occurredAt.startsWith(cashOccurrenceDay)));
   assert.equal(cashOccurrencePage.total, String(cashOccurrencePage.entries.length));
   assert.deepEqual(await get(`${cashOccurrencePath}&download=1`, controller), cashOccurrencePage);
