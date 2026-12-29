@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const accountTypes = new Set(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']);
 const readableRoles = new Set(['controller', 'accounting_manager']);
@@ -68,11 +69,15 @@ async function recordRevision(client, actor, account, reason) {
   return account;
 }
 
-async function readChartPage(db, actor, { cursor = null, code, subtreeCode, type, active, postable } = {}) {
+async function readChartPage(db, actor, { cursor = null, code, subtreeCode, type, active, postable, asOf } = {}) {
   requireRead(actor);
   const filters = { cursor: cursor === null ? null : parseCode(cursor) };
   if (code !== undefined) filters.code = parseCode(code);
   if (subtreeCode !== undefined) filters.subtreeCode = parseCode(subtreeCode);
+  if (asOf !== undefined) {
+    if (!isBusinessDate(asOf)) fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_ACCOUNT_CHART_CUTOFF');
+    filters.asOf = asOf;
+  }
   if (type !== undefined) {
     if (!accountTypes.has(type)) fail(400, 'Selecione um tipo válido de conta.', 'INVALID_ACCOUNT_TYPE');
     filters.type = type;
@@ -81,29 +86,36 @@ async function readChartPage(db, actor, { cursor = null, code, subtreeCode, type
     if (value === undefined) continue;
     filters[key] = value === 'true' ? true : value === 'false' ? false : flag(value);
   }
+  const accountSource = asOf === undefined
+    ? 'SELECT code, name, type, parent_code, postable, active, system, version FROM erp_chart_account WHERE company_id = $1'
+    : `SELECT DISTINCT ON (code) code, snapshot->>'name' AS name, snapshot->>'type' AS type,
+        snapshot->>'parentCode' AS parent_code, (snapshot->>'postable')::boolean AS postable,
+        (snapshot->>'active')::boolean AS active, (snapshot->>'system')::boolean AS system, version
+      FROM erp_chart_account_revision WHERE company_id = $1
+        AND occurred_at < (($9::date + 1)::timestamp AT TIME ZONE 'UTC')
+      ORDER BY code, version DESC`;
   const { rows } = await db.query(
-    `WITH RECURSIVE subtree(code) AS (
-       SELECT code FROM erp_chart_account WHERE company_id = $1 AND code = $8
+    `WITH RECURSIVE chart AS ${asOf === undefined ? 'NOT ' : ''}MATERIALIZED (${accountSource}), subtree(code) AS (
+       SELECT code FROM chart WHERE code = $8
        UNION
-       SELECT child.code FROM erp_chart_account child
+       SELECT child.code FROM chart child
        JOIN subtree parent ON child.parent_code = parent.code
-       WHERE child.company_id = $1
      )
-     SELECT ${accountColumns} FROM erp_chart_account
-     WHERE company_id = $1 AND ($2::text IS NULL OR code > $2)
+     SELECT ${accountColumns} FROM chart
+     WHERE ($2::text IS NULL OR code > $2)
        AND ($3::text IS NULL OR code = $3) AND ($4::text IS NULL OR type = $4)
        AND ($5::boolean IS NULL OR active = $5) AND ($6::boolean IS NULL OR postable = $6)
        AND ($8::text IS NULL OR code IN (SELECT code FROM subtree))
      ORDER BY code LIMIT $7`,
     [actor.companyId, filters.cursor, filters.code ?? null, filters.type ?? null, filters.active ?? null, filters.postable ?? null,
-      pageSize + 1, filters.subtreeCode ?? null],
+      pageSize + 1, filters.subtreeCode ?? null, ...(asOf === undefined ? [] : [asOf])],
   );
   return { filters, accounts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
 }
 
 export async function listAccounts(db, actor, selection) {
-  const { accounts, nextCursor } = await readChartPage(db, actor, selection);
-  return { accounts, nextCursor };
+  const { filters, accounts, nextCursor } = await readChartPage(db, actor, selection);
+  return { accounts, nextCursor, ...(filters.asOf === undefined ? {} : { asOf: filters.asOf }) };
 }
 
 export async function exportChartAccounts(db, actor, selection) {

@@ -23,3 +23,5 @@ A fila e a exportação também aceitam UUID do registro regulatório vinculado 
 A listagem e a exportação aceitam `limit` de 1 a 100 (padrão 100). Quando há mais registros, `nextCursor` contém o UUID da última publicação da página. Envie esse valor em `cursor` com os mesmos filtros para consultar a página seguinte. A data de criação e o UUID determinam a ordem decrescente. O cursor é resolvido na empresa e filial da consulta, e a exportação acompanha a página exibida.
 
 Use `asOf=AAAA-MM-DD` para consultar as publicações criadas até o fim daquela data em UTC. O filtro `status` usa a situação naquele dia. Uma publicação revisada depois do corte aparece como pendente, com os campos de revisão vazios. O painel histórico permite consultar e baixar esse recorte. O link do dossiê abre o registro atual da publicação.
+
+Os limites opcionais `reviewedFrom` e `reviewedTo` selecionam a data UTC do parecer de forma inclusiva. O filtro considera pareceres já registrados até o corte escolhido e é aplicado antes da paginação. O painel exibe a data do parecer, e a exportação preserva o intervalo consultado.

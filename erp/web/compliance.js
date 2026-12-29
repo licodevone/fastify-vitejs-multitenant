@@ -62,13 +62,16 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
             `${label} publicação de teste`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], "", { decision },
           )));
         }
-        return [row.reference, row.evidenceReference, row.regulatoryChangeId ?? "—", labels[row.status], row.reason, row.reviewReason ?? "—", tools];
+        const review = row.reviewedAt ? `${row.reviewedAt.slice(0, 10)} (UTC) · ${row.reviewReason}` : "—";
+        return [row.reference, row.evidenceReference, row.regulatoryChangeId ?? "—", labels[row.status], row.reason, review, tools];
       };
       const form = element("form", undefined, "filter");
       const submit = element("button", "Consultar publicações", "secondary");
       submit.type = "submit";
       form.append(field("status", "Situação da publicação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
         field("asOf", "Data de corte (UTC)", { type: "date", optional: true }),
+        field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
+        field("reviewedTo", "Parecer até (UTC)", { type: "date", optional: true }),
         field("reference", "Trecho da referência da publicação", { optional: true, maxLength: 120 }),
         field("regulatoryChangeId", "UUID do registro regulatório", { optional: true, maxLength: 36 }), submit);
       const feedback = element("p");

@@ -1845,6 +1845,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(currentPeriod.status, 'OPEN');
 
   const accountsUrl = '/api/accounting/accounts';
+  const earlyChart = await get(`${accountsUrl}?asOf=2000-01-01`, controller);
+  assert.deepEqual(earlyChart, { accounts: [], nextCursor: null, asOf: '2000-01-01' });
+  assert.deepEqual(await get(`${accountsUrl}/export?asOf=2000-01-01`, controller),
+    { schemaVersion: 1, filters: { asOf: '2000-01-01', cursor: null }, accounts: [], nextCursor: null });
   const chart = await app.inject({ url: accountsUrl, headers: { cookie: controller } });
   assert.equal(chart.statusCode, 200, chart.payload);
   assert.ok(chart.json().accounts.some(account => account.code === 'INVENTORY' && account.postable));
@@ -2596,6 +2600,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(capacityByPriority.statusCode, 200, capacityByPriority.payload);
   assert.equal(capacityByPriority.json().simulation.priority, 'EARLIEST_DEADLINE');
   assert.equal(capacityByPriority.json().simulation.total.ordersMissingDeadline, 0);
+  const shortestCapacity = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }], priority: 'SHORTEST_REMAINING',
+  });
+  assert.equal(shortestCapacity.statusCode, 200, shortestCapacity.payload);
+  assert.deepEqual(shortestCapacity.json().simulation, {
+    ...capacityResult.json().simulation, priority: 'SHORTEST_REMAINING',
+  });
   const invalidCapacityPriority = await post(planner, '/api/planning/capacity', {
     orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 3 }], priority: 'INVALID',
   });

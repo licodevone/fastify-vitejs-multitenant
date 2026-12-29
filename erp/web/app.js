@@ -5808,9 +5808,10 @@ function renderAccounts() {
   const section = element("section", undefined, "accounting-section");
   const heading = element("div", undefined, "panel-head");
   const manager = state.actor.role === "accounting_manager";
-  heading.append(element("h3", "Plano de contas da empresa"));
-  if (manager) heading.append(button("Cadastrar conta", () => openAccountCommand()));
   const chart = state.accounting.chart;
+  const asOf = chart.asOf;
+  heading.append(element("h3", "Plano de contas da empresa"));
+  if (manager && !asOf) heading.append(button("Cadastrar conta", () => openAccountCommand()));
   const path = "/api/accounting/accounts";
   const selection = chart.selection ?? {};
   const form = element("form", undefined, "filter");
@@ -5821,6 +5822,7 @@ function renderAccounts() {
     field("type", "Tipo", { optional: true, choices: [["", "Todos"], ...Object.entries(accountTypes)], value: selection.type ?? "" }),
     field("active", "Situação", { optional: true, choices: [["", "Todas"], ["true", "Ativa"], ["false", "Inativa"]], value: selection.active ?? "" }),
     field("postable", "Aceita lançamentos", { optional: true, choices: [["", "Todas"], ["true", "Sim"], ["false", "Não"]], value: selection.postable ?? "" }),
+    field("asOf", "Versões registradas até (UTC)", { type: "date", optional: true, value: selection.asOf ?? "" }),
     search);
   const accountsQuery = (filters, cursor) => {
     const params = new URLSearchParams(filters);
@@ -5850,10 +5852,14 @@ function renderAccounts() {
     if (filters.subtreeCode) filters.subtreeCode = filters.subtreeCode.toUpperCase();
     void loadAccounts(filters);
   });
-  section.append(heading, form, chart.accounts.length ? makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação", "Regras de venda"], chart.accounts.map(row => [
-    row.code, manager ? button(row.name, () => openAccountCommand(row), "table-button") : row.name, accountTypes[row.type],
+  section.append(heading, form);
+  if (asOf) section.append(element("p", `Versões registradas até o fim de ${asOf} (UTC).`));
+  const columns = ["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação"];
+  if (!asOf) columns.push("Regras de venda");
+  section.append(chart.accounts.length ? makeTable(columns, chart.accounts.map(row => [
+    row.code, manager && !asOf ? button(row.name, () => openAccountCommand(row), "table-button") : row.name, accountTypes[row.type],
     row.parentCode ?? "—", row.postable ? "Sim" : "Não", row.active ? "Ativa" : "Inativa",
-    row.type === "REVENUE" ? renderAccountRuleUsage(row.code) : "—",
+    ...(!asOf ? [row.type === "REVENUE" ? renderAccountRuleUsage(row.code) : "—"] : []),
   ])) : element("p", "Nenhuma conta neste recorte."));
   const downloads = element("div", undefined, "filter");
   for (const cursor of [null, ...(chart.loadedCursors ?? [])]) {

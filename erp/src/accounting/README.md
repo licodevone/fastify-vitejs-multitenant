@@ -53,6 +53,8 @@ Use `subtreeCode` para consultar uma conta e todas as suas descendentes no plano
 
 A listagem e a exportação aplicam antes da paginação os filtros combináveis `code` (código completo), `type` e os indicadores `active` e `postable` (`true` ou `false`). O painel preserva o recorte ao carregar ou exportar páginas.
 
+Use `asOf=AAAA-MM-DD` para reconstruir o plano de contas com a última versão de cada conta registrada até o fim do dia UTC. A hierarquia, a atividade e os filtros usam essas versões. A listagem devolve a data em `asOf` e o download em `filters.asOf`. O painel histórico oferece consulta e exportação.
+
 ## Retificação interna de abertura
 
 A controladoria da filial pode propor a reversão integral de um lançamento de abertura aplicado e reconciliado. A proposta preserva o lançamento original e troca os valores de débito e crédito de cada conta. A competência do estorno deve ser igual ou posterior à original. A gestão contábil revisa a proposta com identidade independente e registra a decisão. A aprovação gera uma nova partida no primeiro dia da competência escolhida, observando o fuso contábil e o estado aberto no momento da gravação.

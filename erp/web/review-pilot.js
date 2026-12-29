@@ -478,6 +478,8 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
     field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(directions)] }),
+    field("minAmountMinor", "Valor mínimo em unidades mínimas da moeda", { optional: true, inputMode: "numeric", maxLength: 19 }),
+    field("maxAmountMinor", "Valor máximo em unidades mínimas da moeda", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("statementEntryId", "UUID da linha do extrato", { optional: true, maxLength: 36 }),
     field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }),
     field("orderId", "UUID do pedido", { optional: true, maxLength: 36 }),

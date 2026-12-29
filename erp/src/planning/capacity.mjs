@@ -2,6 +2,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const orderIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const priorities = new Set(['REQUEST_ORDER', 'EARLIEST_DEADLINE', 'SHORTEST_REMAINING']);
 
 function parseAvailability(availability, identifiers) {
   if (!Array.isArray(availability) || availability.length > identifiers.size) {
@@ -98,8 +99,8 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
     fail(403, 'Perfil sem acesso à simulação de capacidade.', 'CAPACITY_ACCESS_DENIED');
   }
   const { priority } = input ?? {};
-  if (priority !== undefined && !['REQUEST_ORDER', 'EARLIEST_DEADLINE'].includes(priority)) {
-    fail(400, 'Escolha a ordem informada ou os prazos mais próximos.', 'INVALID_CAPACITY_PRIORITY');
+  if (priority !== undefined && !priorities.has(priority)) {
+    fail(400, 'Escolha a ordem informada, os prazos mais próximos ou o menor tempo restante.', 'INVALID_CAPACITY_PRIORITY');
   }
   const { identifiers, days, includeReservations, windows } = parseScenario(input ?? {});
   const { rows } = await db.query(ordersWithExecution, [actor.companyId, actor.branchId, identifiers]);
@@ -110,18 +111,21 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
     fail(409, 'A simulação aceita apenas ordens em rascunho ou liberadas.', 'CAPACITY_ORDER_NOT_ACTIVE');
   }
 
-  const prioritized = priority === 'EARLIEST_DEADLINE' ? rows.toSorted((first, second) => {
-    const left = windows.get(first.id)?.latestDate;
-    const right = windows.get(second.id)?.latestDate;
-    if (left === right) return 0;
-    if (!left) return 1;
-    if (!right) return -1;
-    return left.localeCompare(right);
-  }) : rows;
-  const orders = prioritized.map(row => {
-    const window = windows.get(row.id) ?? {};
-    const { earliestDate, latestDate } = window;
-    const demand = { ...calculateDemand(row), ...window };
+  const demands = rows.map(row => ({ ...calculateDemand(row), ...windows.get(row.id) }));
+  if (priority === 'EARLIEST_DEADLINE') {
+    demands.sort(({ latestDate: left }, { latestDate: right }) => {
+      if (left === right) return 0;
+      if (!left) return 1;
+      if (!right) return -1;
+      return left.localeCompare(right);
+    });
+  }
+  if (priority === 'SHORTEST_REMAINING') {
+    demands.sort((first, second) =>
+      (first.remainingMinutes ?? Number.MAX_SAFE_INTEGER) - (second.remainingMinutes ?? Number.MAX_SAFE_INTEGER));
+  }
+  const orders = demands.map(demand => {
+    const { earliestDate, latestDate } = demand;
     if (demand.remainingMinutes === null) return { ...demand, scheduledMinutes: 0, unscheduledMinutes: null, allocations: [] };
     let unscheduledMinutes = demand.remainingMinutes;
     let scheduledMinutes = 0;

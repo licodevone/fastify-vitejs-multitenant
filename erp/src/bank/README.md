@@ -136,6 +136,8 @@ A trilha bancária aceita `firstMatchTiming=1` para medir minutos completos entr
 
 O filtro `minimumFirstMatchMinutes` seleciona apenas as primeiras conciliações com prazo medido maior ou igual ao mínimo informado (0 a 5256000 minutos). Ele se combina com os demais filtros antes dos totais e da paginação. Com a medição habilitada, cada evento indica se foi a primeira conciliação e, quando a cronologia é válida, os minutos transcorridos.
 
+`minAmountMinor` e `maxAmountMinor` filtram a trilha pelo valor da linha do extrato em unidades monetárias mínimas. Informe `currency` para delimitar a comparação a uma moeda. Os limites são inclusivos, aceitam inteiros não negativos de até 19 dígitos e se aplicam antes dos totais e da paginação. O JSON registra os limites exatos em texto.
+
 ## Idade das pendências de conciliação
 
 A fila de conciliação aceita `minAgeDays` e `maxAgeDays` para selecionar uma faixa inclusiva de idade. A idade em dias é a diferença entre a data de referência e a data da linha do extrato ou do documento no fuso já usado pela fila. A seleção limita as pendências antes dos totais, da análise de candidatos e da paginação, e os limites constam no JSON exportado.

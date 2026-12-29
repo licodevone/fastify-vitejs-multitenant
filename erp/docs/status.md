@@ -399,6 +399,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Compras. O desempenho de fornecedores filtra pedidos com ou sem estornos de recebimento, inclusive os concluídos.
 - Estoque. O dossiê de número de série preserva o corte UTC da fila para o cadastro, as solicitações, os pareceres e os movimentos.
 
+- Contabilidade. A consulta do plano de contas usa as versões e a hierarquia registradas até a data de corte UTC.
+- Tesouraria. A trilha de conciliação bancária filtra por valor mínimo e máximo em uma moeda selecionada, antes dos totais e da página.
+- Produção. A simulação de capacidade oferece prioridade pelo menor tempo restante da ordem após os apontamentos.
+- Fiscal. O registro de publicações de teste do catálogo tributário combina o intervalo UTC do parecer com o corte histórico.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

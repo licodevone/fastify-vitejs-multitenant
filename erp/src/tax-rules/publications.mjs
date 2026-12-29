@@ -59,7 +59,9 @@ async function findPublication(db, scopeKeys, id, lock = false) {
   return publication;
 }
 
-async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, regulatoryChangeId, reference, cursor, limit, asOf } = {}) {
+async function readTaxCatalogPublications(db, actor, {
+  ruleVersionId, status, regulatoryChangeId, reference, cursor, limit, asOf, reviewedFrom, reviewedTo,
+} = {}) {
   const params = scope(actor);
   const version = ruleVersionId === undefined ? null : identifier(ruleVersionId).toLowerCase();
   const change = regulatoryChangeId === undefined ? undefined : identifier(regulatoryChangeId).toLowerCase();
@@ -76,21 +78,29 @@ async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, re
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'TAX_CATALOG_PUBLICATION_INVALID_CUTOFF');
   }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido de datas do parecer em UTC.', 'TAX_CATALOG_PUBLICATION_INVALID_REVIEW_RANGE');
+  }
   const { rows } = await db.query(`${publicationProjection(asOf)} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
     AND ($4::text IS NULL OR (${asOf ? historicalStatus : 'publication.status'}) = $4)
     AND ($6::uuid IS NULL OR publication.regulatory_change_id = $6)
     AND ($7::text IS NULL OR strpos(lower(publication.reference), lower($7)) > 0)
-    ${asOf ? `AND publication.created_at < ${cutoffEnd}` : ''}
+    AND ($9::date IS NULL OR publication.created_at < ${cutoffEnd})
+    AND ($10::date IS NULL OR publication.reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
+    AND ($11::date IS NULL OR publication.reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    AND (($10::date IS NULL AND $11::date IS NULL) OR $9::date IS NULL OR publication.reviewed_at < ${cutoffEnd})
     AND ($8::uuid IS NULL OR (publication.created_at, publication.id) < (
       SELECT anchor.created_at, anchor.id FROM erp_tax_catalog_publication anchor
       WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $8
         ${asOf ? `AND anchor.created_at < ${cutoffEnd}` : ''}
     ))
     ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [
-    ...params, version, status ?? null, size + 1, change ?? null, term ?? null, after ?? null, ...(asOf === undefined ? [] : [asOf]),
+    ...params, version, status ?? null, size + 1, change ?? null, term ?? null, after ?? null,
+    asOf ?? null, reviewedFrom ?? null, reviewedTo ?? null,
   ]);
   const filters = { ruleVersionId: version,
-    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after, asOf,
+    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after, asOf, reviewedFrom, reviewedTo,
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   const publications = rows.slice(0, size);
   const truncated = rows.length > size;

@@ -230,6 +230,30 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
       { publications: [], truncated: false });
     assert.deepEqual(await listTaxCatalogPublications(db, { ...publishingReviewer, branchId: 'mg' }, confirmedSelection),
       { publications: [], truncated: false });
+    await db.query(`INSERT INTO erp_tax_catalog_publication (id, company_id, branch_id, rule_version_id, reference,
+      evidence_reference, reason, status, created_by, created_at, reviewed_by, reviewed_at, review_reason)
+      SELECT gen_random_uuid(), $1, $2, $3, 'PUB-UTC-' || staged.code, 'EVIDÊNCIA', 'Cenário de teste', 'REJECTED', 'maker',
+        '2020-01-01T00:00:00Z', 'checker', staged.reviewed_at, 'Decisão de teste'
+      FROM (VALUES ('ANTES', '2020-01-01T23:59:59.999999Z'::timestamptz), ('INICIO', '2020-01-02T00:00:00Z'),
+        ('FIM', '2020-01-02T23:59:59.999999Z'), ('DEPOIS', '2020-01-03T00:00:00Z')) staged(code, reviewed_at)`,
+    [publishingWriter.companyId, publishingWriter.branchId, v1.id]);
+    const reviewedDay = { ruleVersionId: v1.id, reference: 'PUB-UTC-', reviewedFrom: '2020-01-02', reviewedTo: '2020-01-02', limit: 1 };
+    const reviewedFirst = await listTaxCatalogPublications(db, publishingReviewer, reviewedDay);
+    const reviewedNextSelection = { ...reviewedDay, cursor: reviewedFirst.nextCursor };
+    const reviewedNext = await listTaxCatalogPublications(db, publishingReviewer, reviewedNextSelection);
+    assert.deepEqual([...reviewedFirst.publications, ...reviewedNext.publications].map(row => row.reference).sort(), ['PUB-UTC-FIM', 'PUB-UTC-INICIO']);
+    assert.equal(reviewedNext.truncated, false);
+    assert.deepEqual(await exportTaxCatalogPublications(db, publishingReviewer, reviewedNextSelection),
+      { schemaVersion: 1, filters: reviewedNextSelection, ...reviewedNext });
+    const { publications: unavailableReviews } = await listTaxCatalogPublications(db, publishingReviewer, {
+      ...reviewedDay, asOf: '2020-01-01', status: 'PENDING',
+    });
+    assert.deepEqual(unavailableReviews, []);
+    assert.deepEqual(await listTaxCatalogPublications(db, publishingReviewer, { ...reviewedDay, asOf: '2020-01-02' }), reviewedFirst);
+    await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { reviewedFrom: '2020-02-30' }),
+      { code: 'TAX_CATALOG_PUBLICATION_INVALID_REVIEW_RANGE' });
+    await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { reviewedFrom: '2020-01-03', reviewedTo: '2020-01-02' }),
+      { code: 'TAX_CATALOG_PUBLICATION_INVALID_REVIEW_RANGE' });
     await assert.rejects(db.query('UPDATE erp_tax_catalog_publication SET evidence_reference = $1 WHERE id = $2', ['MUTATED', retry.id]), /append-only/);
     await assert.rejects(db.query('DELETE FROM erp_tax_catalog_publication WHERE id = $1', [retry.id]), /append-only/);
     assert.deepEqual((await simulateTaxRule(db, publishingReviewer, v1.id, simulation)).output, trace.output);

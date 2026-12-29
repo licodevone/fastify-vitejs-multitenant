@@ -94,6 +94,15 @@ test('capacidade da filial distribui saldo de tempo por prioridade sem mover est
   ]);
   assert.deepEqual(report.total, { demandMinutes: 60, capacityMinutes: 35, allocatedMinutes: 35, unscheduledMinutes: 25, ordersWithoutRouting: 1 });
   assert.deepEqual(await simulateManufacturingCapacity(db, planner, request), report);
+  const equalDemand = await order('main', 'DRAFT', routing);
+  const shortestDemand = await simulateManufacturingCapacity(db, planner, {
+    ...request, orderIds: [legacy, equalDemand, draft, released], priority: 'SHORTEST_REMAINING',
+  });
+  assert.equal(shortestDemand.priority, 'SHORTEST_REMAINING');
+  assert.deepEqual(shortestDemand.orders.map(row => [row.id, row.remainingMinutes, row.scheduledMinutes]), [
+    [released, 10, 10], [equalDemand, 50, 25], [draft, 50, 0], [legacy, null, 0],
+  ]);
+  assert.deepEqual(shortestDemand.shifts, report.shifts);
   const withReservation = await simulateManufacturingCapacity(db, planner, { ...request,
     shifts: [request.shifts[0], { ...request.shifts[1], reservedMinutes: 20 }] });
   assert.deepEqual(withReservation.shifts, [
@@ -150,6 +159,12 @@ test('capacidade da filial distribui saldo de tempo por prioridade sem mover est
   assert.equal(afterCompletion.orders[2].scheduledMinutes, 35);
   assert.equal(afterCompletion.total.demandMinutes, 50);
   assert.equal(afterCompletion.total.unscheduledMinutes, 15);
+  const shortestAfterCompletion = await simulateManufacturingCapacity(db, planner, {
+    ...request, orderIds: [draft, legacy, released], priority: 'SHORTEST_REMAINING',
+  });
+  assert.deepEqual(shortestAfterCompletion.orders.map(row => [row.id, row.remainingMinutes, row.scheduledMinutes]), [
+    [released, 0, 0], [draft, 50, 35], [legacy, null, 0],
+  ]);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
   await assert.rejects(simulateManufacturingCapacity(db, planner, { ...request, orderIds: [draft, external] }), { statusCode: 404 });
   await assert.rejects(simulateManufacturingCapacity(db, planner, { ...request, orderIds: [cancelled] }), { statusCode: 409 });

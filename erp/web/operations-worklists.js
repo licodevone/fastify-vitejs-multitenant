@@ -1995,7 +1995,8 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
   }
   const calculate = element("button", "Simular capacidade", "secondary");
   calculate.type = "submit";
-  const priorities = [["REQUEST_ORDER", "Ordem da lista"], ["EARLIEST_DEADLINE", "Prazo mais próximo"]];
+  const priorities = [["REQUEST_ORDER", "Ordem da lista"], ["EARLIEST_DEADLINE", "Prazo mais próximo"],
+    ["SHORTEST_REMAINING", "Menor tempo restante"]];
   addShift(day);
   form.append(choice, field("priority", "Prioridade da alocação", { choices: priorities }),
     shifts, button("Adicionar dia", () => addShift()), calculate);
@@ -2032,7 +2033,7 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
     } catch (error) { output.textContent = error.message; }
     finally { calculate.disabled = false; }
   });
-  section.append(element("p", "Informe a capacidade total e os minutos já comprometidos por dia. Na prioridade por prazo, ordens sem prazo vêm depois e empates seguem a ordem da lista."),
+  section.append(element("p", "Informe a capacidade total e os minutos já comprometidos por dia. Empates seguem a ordem da lista."),
     form, output);
   return section;
 }

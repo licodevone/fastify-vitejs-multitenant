@@ -83,6 +83,34 @@ test('mantém contas, versões e uma hierarquia concorrente por empresa', { skip
   assert.deepEqual(await listAccounts(pool, { ...manager, companyId: 'b' }, { subtreeCode: group.code }),
     { accounts: [], nextCursor: null });
 
+  await t.test('reconstitui versões e hierarquia no fim da data de corte em UTC', async () => {
+    await pool.query(`INSERT INTO erp_chart_account (company_id, code, name, type, parent_code, postable, active, version)
+      VALUES ('a','HIST','Histórica','ASSET',NULL,false,true,1),
+             ('a','HIST.1','Conta movida','ASSET','1',true,false,2),
+             ('a','HIST.2','Conta posterior','ASSET','HIST',true,true,1)`);
+    await pool.query(`INSERT INTO erp_chart_account_revision (company_id, code, version, actor_id, reason, snapshot, occurred_at)
+      SELECT 'a', revision.code, revision.version, 'fixture', 'Cadastro histórico',
+        jsonb_build_object('name', revision.name, 'type', 'ASSET', 'parentCode', revision.parent_code,
+          'postable', revision.code <> 'HIST', 'active', revision.active, 'system', false), revision.occurred_at::timestamptz
+      FROM (VALUES ('HIST', 1, 'Histórica', null, true, '2000-01-01T00:00:00Z'),
+                   ('HIST.1', 1, 'Conta original', 'HIST', true, '2000-01-01T23:59:59.999999Z'),
+                   ('HIST.1', 2, 'Conta movida', '1', false, '2000-01-02T00:00:00Z'),
+                   ('HIST.2', 1, 'Conta posterior', 'HIST', true, '2000-01-02T00:00:00Z'))
+        revision(code, version, name, parent_code, active, occurred_at)`);
+    const selection = { asOf: '2000-01-01', subtreeCode: 'HIST', postable: true, active: true, cursor: 'HIST' };
+    const report = await listAccounts(pool, manager, selection);
+    assert.deepEqual(report, { asOf: selection.asOf, nextCursor: null, accounts: [
+      { code: 'HIST.1', name: 'Conta original', type: 'ASSET', parentCode: 'HIST', postable: true, active: true, system: false, version: 1 },
+    ] });
+    assert.deepEqual(await exportChartAccounts(pool, manager, selection), {
+      schemaVersion: 1, filters: selection, accounts: report.accounts, nextCursor: null,
+    });
+    const nextDay = await listAccounts(pool, manager, { ...selection, asOf: '2000-01-02' });
+    assert.deepEqual(nextDay.accounts.map(row => row.code), ['HIST.2']);
+    assert.deepEqual((await listAccounts(pool, { ...manager, companyId: 'b' }, selection)).accounts, []);
+    await assert.rejects(listAccounts(null, manager, { asOf: '2000-02-30' }), { code: 'INVALID_ACCOUNT_CHART_CUTOFF' });
+  });
+
   const history = await listAccountHistory(pool, manager, leaf.code);
   assert.deepEqual(history.history.map(item => [item.version, item.actorId, item.snapshot.name]), [
     [2, manager.id, 'Conta revisada'], [1, manager.id, draft.name],

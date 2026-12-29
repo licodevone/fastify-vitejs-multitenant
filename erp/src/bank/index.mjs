@@ -616,7 +616,7 @@ export async function reviewBankBalanceEvidence(client, actor, id, { decision, r
 
 export async function listBankReconciliationEvents(db, actor, {
   eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, documentType, orderId,
-  documentId, reference, cursor, limit = 50, firstMatchTiming, minimumFirstMatchMinutes,
+  documentId, reference, cursor, limit = 50, firstMatchTiming, minimumFirstMatchMinutes, minAmountMinor, maxAmountMinor,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -635,6 +635,13 @@ export async function listBankReconciliationEvents(db, actor, {
     || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction))
     || (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)))) {
     fail(400, 'Informe datas, moeda, direção e ação válidas.', 'INVALID_BANK_EVENT_FILTER');
+  }
+  const hasAmountRange = minAmountMinor !== undefined || maxAmountMinor !== undefined;
+  const validAmount = value => value === undefined
+    || (typeof value === 'string' && value === value.trim() && /^(?:0|[1-9]\d{0,18})$/.test(value));
+  if ((hasAmountRange && currency === undefined) || !validAmount(minAmountMinor) || !validAmount(maxAmountMinor)
+    || (minAmountMinor !== undefined && maxAmountMinor !== undefined && BigInt(minAmountMinor) > BigInt(maxAmountMinor))) {
+    fail(400, 'Informe uma moeda e limites inteiros em ordem crescente para o valor da linha.', 'INVALID_BANK_EVENT_AMOUNT_RANGE');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cursor)
     || cursor.trim() !== cursor || BigInt(cursor) > 9223372036854775807n)) {
@@ -681,6 +688,8 @@ export async function listBankReconciliationEvents(db, actor, {
         AND ($7::text IS NULL OR entry.currency = $7) AND ($8::text IS NULL OR entry.direction = $8)
         AND ($12::uuid IS NULL OR entry.id = $12)
         AND ($15::text IS NULL OR strpos(lower(entry.reference), lower($15)) > 0)
+        AND ($19::numeric IS NULL OR entry.amount_minor >= $19)
+        AND ($20::numeric IS NULL OR entry.amount_minor <= $20)
     ), filtered AS (
       SELECT * FROM scoped_events WHERE ($6::text IS NULL OR action = $6)
         AND ($11::integer IS NULL OR entry_unmatched_count >= $11)
@@ -731,7 +740,8 @@ export async function listBankReconciliationEvents(db, actor, {
           ELSE '{}'::jsonb END FROM page ORDER BY id DESC) AS events`,
   [actor.companyId, actor.branchId, eventFrom ?? null, eventTo ?? null, accountCode ?? null, action ?? null,
     currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null, statementEntryId ?? null,
-    documentType ?? null, orderId ?? null, referenceTerm, selectedDocument ?? null, includeTiming, minimumMinutes ?? null]);
+    documentType ?? null, orderId ?? null, referenceTerm, selectedDocument ?? null, includeTiming, minimumMinutes ?? null,
+    minAmountMinor ?? null, maxAmountMinor ?? null]);
   const events = report.events.slice(0, pageSize).map(event => ({ ...event, occurredAt: new Date(event.occurredAt).toISOString() }));
   const truncated = report.events.length > pageSize;
   return { schemaVersion: 1, filters: { eventFrom: eventFrom ?? null, eventTo: eventTo ?? null, accountCode: accountCode ?? null,
@@ -742,6 +752,7 @@ export async function listBankReconciliationEvents(db, actor, {
     ...(selectedDocument === undefined ? {} : { documentId: selectedDocument }), ...(referenceTerm ? { reference: referenceTerm } : {}),
     ...(firstMatchTiming === undefined ? {} : { firstMatchTiming }),
     ...(minimumMinutes === undefined ? {} : { minimumFirstMatchMinutes: minimumMinutes }),
+    ...(minAmountMinor === undefined ? {} : { minAmountMinor }), ...(maxAmountMinor === undefined ? {} : { maxAmountMinor }),
     cursor: cursor ?? null, limit: pageSize },
   summary: report.summary, activityByDirection: report.activityByDirection, events, truncated,
   ...(includeTiming ? { firstMatchTiming: report.firstMatchTiming } : {}),
