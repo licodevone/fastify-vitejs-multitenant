@@ -325,12 +325,18 @@ function returnSale(order, payload, occurredAt) {
   return id;
 }
 
+function refundCeiling(returnDocument, invoice, refundedMinor) {
+  const remainingCreditMinor = returnDocument.amountMinor - refundedMinor;
+  return { remainingCreditMinor, limitMinor: Math.min(invoice.refundableMinor, remainingCreditMinor) };
+}
+
 function refund(order, payload, occurredAt) {
   const returnDocument = recordById(order.returns, payload.returnId, 'Devolução');
   const invoice = recordById(order.invoices, returnDocument.invoiceId, 'Fatura');
   const id = newId(order.refunds, payload.refundId, 'Reembolso');
   const refunded = sum(order.refunds.filter(({ returnId }) => returnId === returnDocument.id).map(({ amountMinor }) => amountMinor));
-  const amountMinor = payableAmount(payload.amountMinor, Math.min(invoice.refundableMinor, returnDocument.amountMinor - refunded));
+  const { limitMinor } = refundCeiling(returnDocument, invoice, refunded);
+  const amountMinor = payableAmount(payload.amountMinor, limitMinor);
   order.refunds.push({ id, invoiceId: invoice.id, returnId: returnDocument.id, amountMinor, occurredAt });
   entry(order, 'REFUND', id, 'ACCOUNTS_RECEIVABLE', 'BANK', amountMinor, occurredAt);
   refreshInvoice(order, invoice);
@@ -400,7 +406,29 @@ export function exportSalesSettlement(order, kind, id) {
   };
 }
 
-export function exportSalesInvoiceDossier(order, id) {
+function inspectRefundReadiness(invoice, returns, refunds, actor) {
+  const refundedByReturn = new Map(returns.map(document => [document.id, 0]));
+  for (const { returnId, amountMinor } of refunds) {
+    if (refundedByReturn.has(returnId)) refundedByReturn.set(returnId, sum([refundedByReturn.get(returnId), amountMinor]));
+  }
+  const knownInvoiceBalance = Number.isSafeInteger(invoice.refundableMinor) && invoice.refundableMinor >= 0;
+  const rows = returns.map(document => {
+    const refundedMinor = refundedByReturn.get(document.id) ?? 0;
+    const { remainingCreditMinor, limitMinor } = refundCeiling(document, invoice, refundedMinor);
+    let blocker = null;
+    if (actor?.role !== roles.get('refund')) blocker = 'SALES_REFUND_ACCESS_DENIED';
+    else if (remainingCreditMinor <= 0) blocker = 'SALES_REFUND_RETURN_EXHAUSTED';
+    else if (!knownInvoiceBalance) blocker = 'SALES_REFUND_INVOICE_BALANCE_UNKNOWN';
+    else if (limitMinor <= 0) blocker = 'SALES_REFUND_INVOICE_EXHAUSTED';
+    return { returnId: document.id, refundedMinor: String(refundedMinor),
+      remainingCreditMinor: String(Math.max(0, remainingCreditMinor)),
+      limitMinor: knownInvoiceBalance ? String(Math.max(0, limitMinor)) : null,
+      allowed: blocker === null, blocker };
+  });
+  return { invoiceRefundableMinor: knownInvoiceBalance ? String(invoice.refundableMinor) : null, returns: rows };
+}
+
+export function exportSalesInvoiceDossier(order, id, { refundReadiness, actor } = {}) {
   const invoice = recordById(order.invoices ?? [], id, 'Fatura');
   const receipts = (order.receipts ?? []).filter(record => record.invoiceId === invoice.id);
   const returns = (order.returns ?? []).filter(record => record.invoiceId === invoice.id);
@@ -420,5 +448,9 @@ export function exportSalesInvoiceDossier(order, id) {
     return timelineIds.get(event.action)?.has(event.targetId);
   });
   const journal = (order.journal ?? []).filter(row => journalIds.get(row.kind)?.has(row.reference));
-  return { schemaVersion: 1, orderId: order.id, currency: order.currency, invoice, shipments, receipts, returns, refunds, timeline, journal };
+  if (refundReadiness !== undefined && refundReadiness !== '1') {
+    fail(400, 'Use refundReadiness=1 para conferir os limites de reembolso.', 'INVALID_SALES_REFUND_READINESS');
+  }
+  return { schemaVersion: 1, orderId: order.id, currency: order.currency, invoice, shipments, receipts, returns, refunds, timeline, journal,
+    ...(refundReadiness === '1' ? { refundReadiness: inspectRefundReadiness(invoice, returns, order.refunds ?? [], actor) } : {}) };
 }

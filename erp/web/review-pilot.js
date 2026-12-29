@@ -1187,7 +1187,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   ])));
   const states = { DRAFT: "Em análise", PENDING: "Em análise", PENDING_REVIEW: "Em análise", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
   const approvalUses = { CURRENT: "Utilizada por padrão", HISTORICAL: "Histórica" };
-  function versionComparison(quote) {
+  function versionComparison(quote, asOf) {
     const details = element("details");
     const content = element("div");
     content.setAttribute("role", "status");
@@ -1198,9 +1198,11 @@ export function renderFx(container, { data, actor, api, element, button, field, 
       details.dataset.loading = "true";
       content.textContent = "Consultando versões…";
       try {
-        const { previousApproval, difference } = await api(path);
+        const query = new URLSearchParams(asOf ? { asOf } : {});
+        const { previousApproval, difference } = await api(query.size ? `${path}?${query}` : path);
         const download = element("a", "Baixar comparação em JSON", "secondary");
-        download.href = `${path}?download=1`;
+        query.set("download", "1");
+        download.href = `${path}?${query}`;
         content.replaceChildren(previousApproval
           ? element("p", `Aprovação v${previousApproval.version} · taxa ${previousApproval.rate} · diferença para v${quote.version} de ${difference}.`)
           : element("p", "Nenhuma aprovação anterior para este par, data e fonte."), download);
@@ -1210,12 +1212,12 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     });
     return details;
   }
-  const quoteRow = (quote, historical) => {
+  const quoteRow = (quote, asOf) => {
+    const historical = Boolean(asOf);
     const actions = element("div", undefined, "filter");
-    const dossier = element("a", historical ? "Baixar dossiê atual em JSON" : "Baixar dossiê da cotação em JSON", "secondary");
-    dossier.href = `${base}/${encodeURIComponent(quote.id)}/export`;
-    actions.append(dossier);
-    if (!historical) actions.append(versionComparison(quote));
+    const dossier = element("a", historical ? "Baixar dossiê no corte em JSON" : "Baixar dossiê da cotação em JSON", "secondary");
+    dossier.href = `${base}/${encodeURIComponent(quote.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
+    actions.append(dossier, versionComparison(quote, asOf));
     if (!historical && actor.role === "fx_checker" && !["APPROVED", "REJECTED"].includes(quote.status)) {
       for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
         () => openOperationalForm(`${title} cotação`, `${base}/${encodeURIComponent(quote.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));
@@ -1244,7 +1246,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     download.href = `${base}/export?${query}`;
     download.download = "historico-cotacoes-cambiais.json";
     history.replaceChildren(quotes.length ? makeTable(["Origem", "Destino", "Data", "Fonte", "Taxa", "Versão", "Situação", "Uso", "Ações"],
-      quotes.map(quote => quoteRow(quote, Boolean(asOf)))) : element("p", "Nenhuma cotação no recorte."), download);
+      quotes.map(quote => quoteRow(quote, asOf))) : element("p", "Nenhuma cotação no recorte."), download);
     if (asOf) history.prepend(element("p", `Versões e pareceres registrados até o fim de ${asOf} (UTC).`));
     if (total !== undefined) history.prepend(element("p", `${total} cotações no recorte.`));
     if (query.has("cursor")) history.append(button("Primeira página", () => {

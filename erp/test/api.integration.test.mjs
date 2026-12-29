@@ -3119,6 +3119,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const sparePart = await post(maintenancePlanner, partsUrl, { sku: 'CAIXA', quantity: 1, reason: 'Peça sobressalente' });
   assert.equal(sparePart.statusCode, 201, sparePart.payload);
   assert.equal((await stock()).reserved, 2);
+  const initialMaintenanceActions = await get(`${workOrder}?orderActions=1`, technician);
+  assert.deepEqual(initialMaintenanceActions.order.orderActions.startDowntime, { allowed: true, blocker: null });
+  assert.equal(initialMaintenanceActions.order.orderActions.finish.blocker, 'MAINTENANCE_INVALID_STATE');
+  assert.deepEqual(await get(`${workOrder}/export?orderActions=1`, technician), { schemaVersion: 1, ...initialMaintenanceActions });
   const started = await post(technician, `${workOrder}/actions/start`, { downtime: true });
   const maintenanceWorklistPath = `${maintenanceUrl}/worklist?type=corrective&priority=ACTIVE_DOWNTIME&assetCode=MONT-01`;
   await get(maintenanceWorklistPath, requester, 403);
@@ -4214,6 +4218,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     evidenceReference: 'ACEITE-PARCIAL-01', reason: 'Entrega parcial conferida',
   });
   assert.equal(requestedMeasurement.statusCode, 201, requestedMeasurement.payload);
+  const measurementActionReport = await get(`${projectContractPath}?reviewAction=1`, controller);
+  assert.deepEqual(measurementActionReport.measurements[0].reviewAction, { allowed: true, blocker: null });
+  assert.equal((await get(`${projectContractPath}?reviewAction=1`, projectManager)).measurements[0].reviewAction.blocker,
+    'PROJECT_CONTRACT_ACCESS_DENIED');
+  assert.deepEqual(await get(`${projectContractPath}/export?reviewAction=1`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, filters: { reviewAction: '1' }, ...measurementActionReport,
+  });
   const measuredDelivery = await post(controller, `${projectMeasurementPath}/${requestedMeasurement.json().measurement.id}/review`, {
     decision: 'approve', reason: 'Marco e evidência verificados',
   });
@@ -6660,6 +6671,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${bankLinePath}&download=1`, treasury), bankLineActivity);
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
   const commercialInvoicePath = `/api/sales/${refunded.id}/invoices/FAT-1/export`;
+  const refundReadinessReport = await get(`${commercialInvoicePath}?refundReadiness=1`, treasury);
+  assert.equal(refundReadinessReport.refundReadiness.invoiceRefundableMinor, String(refundReadinessReport.invoice.refundableMinor));
+  assert.ok(refundReadinessReport.refundReadiness.returns.some(row => row.returnId === 'DEV-1'));
+  assert.ok((await get(`${commercialInvoicePath}?refundReadiness=1`, controller)).refundReadiness.returns
+    .every(row => row.blocker === 'SALES_REFUND_ACCESS_DENIED'));
   const commercialLedgerPath = commercialInvoicePath.replace(/\/export$/, '/ledger');
   const commercialLedgerDetail = await get(`${commercialLedgerPath}?detail=1`, controller);
   assert.ok(commercialLedgerDetail.entries.length > 0);
@@ -7076,6 +7092,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const fxVersionFile = await app.inject({ url: `${fxVersionComparisonPath}?download=1`, headers: { cookie: fxChecker } });
   assert.match(fxVersionFile.headers['content-disposition'], /comparacao-versoes-cambiais\.json/);
   assert.deepEqual(fxVersionFile.json(), fxVersionComparison);
+  const fxVersionDay = updatedFxReview.json().quote.reviewedAt.slice(0, 10);
+  const fxHistoricalVersionPath = `${fxVersionComparisonPath}?asOf=${fxVersionDay}`;
+  const fxHistoricalVersion = await get(fxHistoricalVersionPath, fxChecker);
+  assert.deepEqual(fxHistoricalVersion, { ...fxVersionComparison, asOf: fxVersionDay });
+  assert.deepEqual(await get(`${fxHistoricalVersionPath}&download=1`, fxChecker), fxHistoricalVersion);
+  assert.deepEqual(await get(`/api/fx/quotes/${updatedFxId}/export?asOf=${fxVersionDay}`, fxChecker),
+    { schemaVersion: 1, asOf: fxVersionDay, quote: updatedFxReview.json().quote });
   assert.deepEqual((await get(`/api/fx/quotes?${currentFx}`, fxChecker)).quotes.map(row => row.id), [updatedFxId]);
   const historicalFx = `${fxQuotesQuery}&approvalUse=HISTORICAL`;
   const historicalFxPage = await get(`/api/fx/quotes?${historicalFx}`, fxChecker);

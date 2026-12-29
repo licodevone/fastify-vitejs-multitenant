@@ -220,30 +220,43 @@ export async function exportFxQuotes(db, actor, filters) {
   return { schemaVersion: 1, ...report, filters: { ...applied, limit: size } };
 }
 
-export async function exportFxQuoteDossier(db, actor, id) {
+const versionCutoff = `WITH cutoff AS (SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at), selected AS (
+  SELECT quote.*, cutoff.ends_at FROM erp_fx_quote quote CROSS JOIN cutoff
+  WHERE company_id = $1 AND id = $2 AND (ends_at IS NULL OR created_at < ends_at)
+)`;
+const versionFields = `${quoteFields}, CASE WHEN reviewed_at >= ends_at THEN 'PENDING' ELSE status END AS status,
+  CASE WHEN ends_at IS NULL OR reviewed_at < ends_at THEN reviewed_by END AS "reviewedBy",
+  CASE WHEN ends_at IS NULL OR reviewed_at < ends_at THEN reviewed_at END AS "reviewedAt",
+  CASE WHEN ends_at IS NULL OR reviewed_at < ends_at THEN review_reason END AS "reviewReason"`;
+
+function quoteVersionParameters(actor, id, asOf) {
   readPermission(actor);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
-  const { rows: [quote] } = await db.query(`SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND id = $2`, [actor.companyId, id]);
-  if (!quote) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
-  return { schemaVersion: 1, quote };
+  if (asOf !== undefined && !isBusinessDate(asOf)) fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_FX_REGISTRY_CUTOFF');
+  return [actor.companyId, id, asOf ?? null];
 }
 
-export async function compareFxQuoteVersion(db, actor, id) {
-  readPermission(actor);
-  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
-  const { rows: [report] } = await db.query(`WITH selected AS (
-    SELECT * FROM erp_fx_quote WHERE company_id = $1 AND id = $2
-  ), previous AS (
+export async function exportFxQuoteDossier(db, actor, id, { asOf } = {}) {
+  const params = quoteVersionParameters(actor, id, asOf);
+  const { rows: [quote] } = await db.query(`${versionCutoff} SELECT ${versionFields} FROM selected`, params);
+  if (!quote) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
+  return { schemaVersion: 1, quote, ...(asOf === undefined ? {} : { asOf }) };
+}
+
+export async function compareFxQuoteVersion(db, actor, id, { asOf } = {}) {
+  const params = quoteVersionParameters(actor, id, asOf);
+  const { rows: [report] } = await db.query(`${versionCutoff}, previous AS (
     SELECT quote.* FROM erp_fx_quote quote JOIN selected ON
       (quote.company_id, quote.base_currency, quote.quote_currency, quote.rate_date, quote.source) =
       (selected.company_id, selected.base_currency, selected.quote_currency, selected.rate_date, selected.source)
     WHERE quote.status = 'APPROVED' AND quote.version < selected.version
+      AND (selected.ends_at IS NULL OR (quote.reviewed_at < selected.ends_at AND quote.created_at < selected.ends_at))
     ORDER BY quote.version DESC LIMIT 1
-  ) SELECT (SELECT to_jsonb(record) FROM (SELECT ${fields} FROM selected) record) AS quote,
-    (SELECT to_jsonb(record) FROM (SELECT ${fields} FROM previous) record) AS "previousApproval"`, [actor.companyId, id]);
+  ) SELECT (SELECT to_jsonb(record) FROM (SELECT ${versionFields} FROM selected) record) AS quote,
+    (SELECT to_jsonb(record) FROM (SELECT ${fields} FROM previous) record) AS "previousApproval"`, params);
   if (!report.quote) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
   const { quote, previousApproval } = report;
-  return { schemaVersion: 1, quote, previousApproval,
+  return { schemaVersion: 1, quote, previousApproval, ...(asOf === undefined ? {} : { asOf }),
     difference: previousApproval ? rateDifference(previousApproval.rate, quote.rate) : null };
 }
 

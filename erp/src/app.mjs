@@ -430,9 +430,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/projects/milestone-deadlines/projects', async request =>
     searchMilestoneDeadlineProjects(pool, requireActor(request), { q: request.query.q }));
   const contractPath = '/api/projects/:id/contract';
-  app.get(contractPath, async request => {
+  app.get(contractPath, async (request, reply) => {
     const actor = requireActor(request);
-    return transaction(pool, client => listProjectContracts(client, actor, request.params.id, request.query), { consistentSnapshot: true });
+    const report = await transaction(pool, client => listProjectContracts(client, actor, request.params.id, request.query), { consistentSnapshot: true });
+    if (request.query.reviewAction === '1') reply.header('Cache-Control', 'private, no-store');
+    return report;
   });
   app.get(`${contractPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
@@ -1263,9 +1265,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/sales/:id/invoices/:invoiceId/export', async (request, reply) => {
-    const order = await sales.get(requireActor(request), purchaseId(request));
+    const actor = requireActor(request);
+    const order = await sales.get(actor, purchaseId(request));
+    const report = exportSalesInvoiceDossier(order, request.params.invoiceId, { refundReadiness: request.query.refundReadiness, actor });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-fatura-comercial.json"')
-      .header('Cache-Control', 'private, no-store').send(exportSalesInvoiceDossier(order, request.params.invoiceId));
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/sales/:id/invoices/:invoiceId/ledger', async (request, reply) => {
     const actor = requireActor(request);
@@ -1903,9 +1907,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="fila-ordens-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/maintenance/orders/:id', async request => ({
-    order: await getWorkOrder(pool, requireActor(request), request.params.id, request.query),
-  }));
+  app.get('/api/maintenance/orders/:id', async (request, reply) => {
+    const order = await getWorkOrder(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.orderActions === '1') reply.header('Cache-Control', 'private, no-store');
+    return { order };
+  });
   app.get('/api/maintenance/orders/:id/export', async (request, reply) => {
     const report = await exportMaintenanceWorkOrder(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-ordem-manutencao.json"')

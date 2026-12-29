@@ -53,6 +53,8 @@ O painel e as duas rotas aceitam `status` para filtrar medições e `limit` de 1
 
 Informe `asOf=AAAA-MM-DD` para reconstituir o contrato, o vínculo com o tomador e o saldo no fim da data em UTC. A consulta inclui apenas medições já registradas. Pareceres posteriores ao corte permanecem pendentes na consulta histórica e reservam saldo naquela data. O filtro `status` e a contagem consideram a situação no corte, e o JSON preserva a data selecionada. O painel oferece as ações de registro, vínculo e revisão na consulta atual.
 
+Use `reviewAction=1` na lista de contrato e medições, no download da lista ou no dossiê individual para consultar se o perfil autenticado pode revisar a medição. O diagnóstico usa o perfil, a autoria e a situação aplicados pelo comando de aprovação ou rejeição. O painel consulta o diagnóstico antes de oferecer as ações. Com `asOf`, o recorte permanece somente para leitura.
+
 ## Preparação comercial de medições
 
 A gestão pode preparar um registro comercial a partir de uma medição aprovada. A preparação conserva o valor integral e a moeda do contrato, além do vínculo com a medição e a referência comercial. A controladoria revisa a preparação com justificativa e identidade distinta. Cada medição admite uma única preparação pendente ou aprovada. Uma rejeição permite uma nova proposta com outra referência e preserva o histórico anterior. O registro serve à preparação interna de cobrança. A emissão, o faturamento e a contabilização seguem pendentes.

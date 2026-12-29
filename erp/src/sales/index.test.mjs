@@ -77,12 +77,27 @@ test('calcula crédito e reembolso depois de recebimento parcial', () => {
   assert.equal(order.invoices[0].status, 'REFUND_DUE');
   assert.equal(order.invoices[0].outstandingMinor, 0);
   assert.equal(order.invoices[0].refundableMinor, 6_000);
+  const review = (role = 'treasury', record = order) => exportSalesInvoiceDossier(record, 'I1', {
+    refundReadiness: '1', actor: { role },
+  }).refundReadiness;
+  assert.deepEqual(review(), { invoiceRefundableMinor: '6000', returns: [{ returnId: 'D1', refundedMinor: '0',
+    remainingCreditMinor: '10000', limitMinor: '6000', allowed: true, blocker: null }] });
+  assert.equal(review('controller').returns[0].blocker, 'SALES_REFUND_ACCESS_DENIED');
+  const legacy = structuredClone(order);
+  delete legacy.invoices[0].refundableMinor;
+  assert.equal(review('treasury', legacy).returns[0].limitMinor, null);
+  assert.equal(review('treasury', legacy).returns[0].blocker, 'SALES_REFUND_INVOICE_BALANCE_UNKNOWN');
+  assert.throws(() => exportSalesInvoiceDossier(order, 'I1', { refundReadiness: '0' }), { code: 'INVALID_SALES_REFUND_READINESS' });
   assert.throws(() => apply(order, 'collect', 'treasury', { invoiceId: 'I1', receiptId: 'C2' }), { statusCode: 409 });
   assert.throws(() => apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E1', amountMinor: 6_001 }), { statusCode: 409 });
   order = apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'C1', amountMinor: 2_000 });
+  assert.deepEqual(review().returns[0], { returnId: 'D1', refundedMinor: '2000', remainingCreditMinor: '8000',
+    limitMinor: '4000', allowed: true, blocker: null });
   order = apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E2' });
   assert.equal(order.invoices[0].refundableMinor, 0);
   assert.equal(order.invoices[0].refundedMinor, 6_000);
+  assert.deepEqual(review().returns[0], { returnId: 'D1', refundedMinor: '6000', remainingCreditMinor: '4000',
+    limitMinor: '0', allowed: false, blocker: 'SALES_REFUND_INVOICE_EXHAUSTED' });
   assert.equal(order.invoices[0].status, 'SETTLED');
   assert.deepEqual(order.receipts[0].reconciliation, reconciledCredit);
   const receiptDossier = exportSalesSettlement(order, 'receipts', 'C1');

@@ -273,6 +273,16 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
     ]);
     const pendingRegistry = await listFxQuotes(db, checker, { ...range, asOf, status: 'PENDING' });
     assert.deepEqual(pendingRegistry.quotes.map(row => [row.rate, row.reviewedAt, row.reviewedBy, row.reviewReason]), [['5.02', null, null, null]]);
+    const pendingVersionId = pendingRegistry.quotes[0].id;
+    const versionAtCutoff = await compareFxQuoteVersion(db, checker, pendingVersionId, { asOf });
+    assert.equal(versionAtCutoff.asOf, asOf);
+    assert.deepEqual([versionAtCutoff.quote.status, versionAtCutoff.quote.reviewReason, versionAtCutoff.previousApproval.rate, versionAtCutoff.difference],
+      ['PENDING', null, '5.01', '0.01']);
+    const historicalDossier = await exportFxQuoteDossier(db, checker, pendingVersionId, { asOf });
+    assert.deepEqual([historicalDossier.asOf, historicalDossier.quote.status, historicalDossier.quote.reviewedBy], [asOf, 'PENDING', null]);
+    assert.equal((await compareFxQuoteVersion(db, checker, pendingVersionId, { asOf: '2026-05-02' })).quote.status, 'APPROVED');
+    await assert.rejects(exportFxQuoteDossier(db, checker, pendingVersionId, { asOf: '2026-04-30' }), { code: 'FX_QUOTE_NOT_FOUND' });
+    await assert.rejects(compareFxQuoteVersion(db, { ...checker, companyId: 'b' }, pendingVersionId, { asOf }), { code: 'FX_QUOTE_NOT_FOUND' });
     assert.deepEqual((await listFxQuotes(db, checker, { ...range, asOf, reviewedFrom: '2026-05-02' })).quotes, []);
     assert.deepEqual((await listFxQuotes(db, checker, { ...range, asOf, approvalUse: 'HISTORICAL' })).quotes, []);
     assert.deepEqual((await listFxQuotes(db, checker, { ...range, asOf: '2026-05-02', approvalUse: 'HISTORICAL' })).quotes.map(row => row.rate), ['5.01']);

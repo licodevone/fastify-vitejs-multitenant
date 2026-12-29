@@ -52,8 +52,22 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
   const first = race.find(item => item.status === 'fulfilled').value;
   assert.equal(race.find(item => item.status === 'rejected').reason.code, 'PROJECT_MEASUREMENT_EXCEEDS_CONTRACT');
   assert.equal((await listProjectContracts(db, reviewer, project.id)).contract.availableMinor, '4503599627370495');
+  const actionable = await listProjectContracts(db, reviewer, project.id, { reviewAction: '1' });
+  assert.deepEqual(actionable.measurements[0].reviewAction, { allowed: true, blocker: null });
+  const creatorReview = await listProjectContracts(db, { ...reviewer, id: manager.id }, project.id, { reviewAction: '1' });
+  assert.deepEqual(creatorReview.measurements[0].reviewAction, { allowed: false, blocker: 'PROJECT_MEASUREMENT_SEGREGATION' });
+  const managerReview = await listProjectContracts(db, manager, project.id, { reviewAction: '1' });
+  assert.deepEqual(managerReview.measurements[0].reviewAction, { allowed: false, blocker: 'PROJECT_CONTRACT_ACCESS_DENIED' });
+  const decisionDossier = await exportProjectMeasurementDossier(db, reviewer, project.id, first.id, { reviewAction: '1' });
+  assert.deepEqual(decisionDossier.reviewAction, actionable.measurements[0].reviewAction);
+  const actionExport = await exportProjectContract(db, reviewer, project.id, { reviewAction: '1' });
+  assert.deepEqual(actionExport, { schemaVersion: 1, projectId: project.id, filters: { reviewAction: '1' }, ...actionable });
+  await assert.rejects(listProjectContracts(db, reviewer, project.id, { reviewAction: '0' }),
+    { code: 'INVALID_PROJECT_MEASUREMENT_REVIEW_ACTION' });
   await assert.rejects(review(first.id, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_MEASUREMENT_SEGREGATION' });
   assert.equal((await review(first.id, 'reject')).status, 'REJECTED');
+  assert.equal((await exportProjectMeasurementDossier(db, reviewer, project.id, first.id, { reviewAction: '1' })).reviewAction.blocker,
+    'PROJECT_MEASUREMENT_ALREADY_REVIEWED');
   await assert.rejects(measure(first.reference.toLowerCase()), { code: 'PROJECT_MEASUREMENT_CONFLICT' });
 
   const replacement = await measure('MED-03', { amountMinor: contract.agreedMinor });
@@ -163,7 +177,8 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
       (id, company_id, branch_id, project_id, measurement_id, reference, reason, created_by, created_at)
       VALUES ($1, 'co', 'main', $2, $3, 'COBRANCA-NOVA', 'Nova proposta', 'manager', '2027-01-03T00:00:00Z')`,
     [billingAfterCutoff, historicalProject.id, approved]);
-    const pendingDossier = await exportProjectMeasurementDossier(db, reviewer, historicalProject.id, laterReview, { asOf });
+    const pendingDossier = await exportProjectMeasurementDossier(db, reviewer, historicalProject.id, laterReview, { asOf, reviewAction: '1' });
+    assert.deepEqual(pendingDossier.reviewAction, { allowed: false, blocker: 'PROJECT_MEASUREMENT_HISTORICAL_READ_ONLY' });
     const [pendingRow] = report.measurements;
     assert.deepEqual(pendingDossier.measurement, { ...pendingRow, createdAt: '2027-01-02T23:59:59.999999+00:00' });
     assert.equal(pendingDossier.asOf, asOf);

@@ -80,8 +80,26 @@ async function getContract(db, keys, asOf = null) {
   return contract ?? null;
 }
 
-export async function listProjectContracts(db, actor, projectId, { status, limit, cursor, asOf } = {}) {
+function validateMeasurementReviewAction(reviewAction) {
+  if (reviewAction !== undefined && reviewAction !== '1') {
+    fail(400, 'Use reviewAction=1 para conferir a disponibilidade de revisão.', 'INVALID_PROJECT_MEASUREMENT_REVIEW_ACTION');
+  }
+}
+
+function measurementReviewBlocker(actor, measurement) {
+  if (actor.role !== 'controller') return 'PROJECT_CONTRACT_ACCESS_DENIED';
+  if (measurement.createdBy === actor.id) return 'PROJECT_MEASUREMENT_SEGREGATION';
+  return measurement.status === 'PENDING' ? null : 'PROJECT_MEASUREMENT_ALREADY_REVIEWED';
+}
+
+function describeMeasurementReview(actor, measurement, asOf) {
+  const blocker = asOf === undefined ? measurementReviewBlocker(actor, measurement) : 'PROJECT_MEASUREMENT_HISTORICAL_READ_ONLY';
+  return { allowed: blocker === null, blocker };
+}
+
+export async function listProjectContracts(db, actor, projectId, { status, limit, cursor, asOf, reviewAction } = {}) {
   const keys = scope(actor, projectId);
+  validateMeasurementReviewAction(reviewAction);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as medições.', 'INVALID_PROJECT_MEASUREMENT_STATUS');
   }
@@ -114,21 +132,25 @@ export async function listProjectContracts(db, actor, projectId, { status, limit
     LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
   [...keys, contract?.id ?? null, size + 1, status ?? null, cursor ?? null, paged, asOf ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de medição deste projeto.', 'INVALID_PROJECT_MEASUREMENT_CURSOR');
-  const measurements = rows[0].id === null ? [] : rows.slice(0, size).map(({ cursorFound, total, ...row }) => row);
+  const measurements = rows[0].id === null ? [] : rows.slice(0, size).map(({ cursorFound, total, ...row }) => ({ ...row,
+    ...(reviewAction === '1' ? { reviewAction: describeMeasurementReview(actor, row, asOf) } : {}),
+  }));
   const truncated = rows.length > size;
   return { contract, measurements, truncated, ...historical,
     ...(paged ? { total: rows[0].total, nextCursor: truncated ? measurements.at(-1).id : null } : {}) };
 }
 
-export async function exportProjectContract(db, actor, projectId, { status, limit, cursor, asOf } = {}) {
-  const report = await listProjectContracts(db, actor, projectId, { status, limit, cursor, asOf });
+export async function exportProjectContract(db, actor, projectId, { status, limit, cursor, asOf, reviewAction } = {}) {
+  const report = await listProjectContracts(db, actor, projectId, { status, limit, cursor, asOf, reviewAction });
   const filters = { ...(status === undefined ? {} : { status }), ...(limit === undefined ? {} : { limit: Number(limit) }),
-    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }), ...(asOf === undefined ? {} : { asOf }) };
+    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }), ...(asOf === undefined ? {} : { asOf }),
+    ...(reviewAction === undefined ? {} : { reviewAction }) };
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
-export async function exportProjectMeasurementDossier(db, actor, projectId, measurementId, { asOf } = {}) {
+export async function exportProjectMeasurementDossier(db, actor, projectId, measurementId, { asOf, reviewAction } = {}) {
   const keys = scope(actor, projectId);
+  validateMeasurementReviewAction(reviewAction);
   if (typeof measurementId !== 'string' || measurementId.length !== 36 || !uuid.test(measurementId)) {
     fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
   }
@@ -158,6 +180,7 @@ export async function exportProjectMeasurementDossier(db, actor, projectId, meas
   const { billings, ...dossier } = report;
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...dossier,
     ...(asOf === undefined ? {} : { asOf }),
+    ...(reviewAction === '1' ? { reviewAction: describeMeasurementReview(actor, dossier.measurement, asOf) } : {}),
     billings: billings.slice(0, pageSize), billingsTruncated: billings.length > pageSize };
 }
 
@@ -236,8 +259,9 @@ export async function reviewProjectMeasurement(client, actor, projectId, measure
   const { rows: [record] } = await client.query(`SELECT ${measurementColumns} FROM erp_project_measurement
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4 FOR UPDATE`, [...keys, measurementId]);
   if (!record) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
-  if (record.createdBy === actor.id) fail(403, 'A revisão exige pessoa distinta de quem registrou a medição.', 'PROJECT_MEASUREMENT_SEGREGATION');
-  if (record.status !== 'PENDING') fail(409, 'A medição já foi revisada.', 'PROJECT_MEASUREMENT_ALREADY_REVIEWED');
+  const blocker = measurementReviewBlocker(actor, record);
+  if (blocker === 'PROJECT_MEASUREMENT_SEGREGATION') fail(403, 'A revisão exige pessoa distinta de quem registrou a medição.', blocker);
+  if (blocker === 'PROJECT_MEASUREMENT_ALREADY_REVIEWED') fail(409, 'A medição já foi revisada.', blocker);
   const { rows: [reviewed] } = await client.query(`UPDATE erp_project_measurement
     SET status = $5, reviewed_by = $6, reviewed_at = clock_timestamp(), review_reason = $7
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4 RETURNING ${measurementColumns}`,

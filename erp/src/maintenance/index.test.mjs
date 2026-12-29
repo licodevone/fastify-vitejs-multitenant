@@ -221,6 +221,15 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   const act = (person, id, action, body) => transaction(db, client => applyWorkOrderAction(client, person, id, action, body));
   const first = await create();
   const second = await create({ ...order, type: 'preventive', dueAt: '2026-12-30T14:00:00Z' });
+  const actionOptions = { orderActions: '1' };
+  const available = { allowed: true, blocker: null };
+  const blocked = blocker => ({ allowed: false, blocker });
+  const orderActionsFor = async (actor, orderId, options = actionOptions) => (await getWorkOrder(db, actor, orderId, options)).orderActions;
+  assert.deepEqual(await orderActionsFor(tech, first.id), { start: available, startDowntime: available,
+    finish: blocked('MAINTENANCE_INVALID_STATE'), cancel: blocked('MAINTENANCE_ACCESS_DENIED') });
+  assert.deepEqual((await orderActionsFor(planner, first.id)).cancel, available);
+  assert.deepEqual((await orderActionsFor({ ...tech, id: planner.id }, first.id)).start, blocked('MAINTENANCE_SEGREGATION_REQUIRED'));
+  await assert.rejects(getWorkOrder(db, tech, first.id, { orderActions: '0' }), { code: 'INVALID_MAINTENANCE_ORDER_ACTIONS' });
   await assert.rejects(act(planner, first.id, 'start', { downtime: true }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(act({ ...tech, id: planner.id }, first.id, 'start', { downtime: true }), { code: 'MAINTENANCE_SEGREGATION_REQUIRED' });
   await assert.rejects(getWorkOrder(db, { ...tech, branchId: 'mg' }, first.id), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
@@ -232,6 +241,16 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   const running = simultaneous.find(result => result.status === 'fulfilled').value;
   const waiting = running.id === first.id ? second : first;
   assert.equal(simultaneous.find(result => result.status === 'rejected').reason.code, 'ASSET_DOWNTIME_CONFLICT');
+  const waitingOrder = await getWorkOrder(db, tech, waiting.id, actionOptions);
+  assert.deepEqual(waitingOrder.orderActions.start, available);
+  assert.deepEqual(waitingOrder.orderActions.startDowntime, blocked('ASSET_DOWNTIME_CONFLICT'));
+  assert.deepEqual(await exportMaintenanceWorkOrder(db, tech, waiting.id, actionOptions), { schemaVersion: 1, order: waitingOrder });
+  assert.deepEqual((await orderActionsFor(tech, running.id)).finish, available);
+  assert.deepEqual((await orderActionsFor(planner, running.id)).cancel, available);
+  const historicalActions = await orderActionsFor(tech, running.id, {
+    ...actionOptions, asOf: new Date(running.startedAt).toISOString().slice(0, 10),
+  });
+  assert.ok(Object.values(historicalActions).every(action => !action.allowed && action.blocker === 'MAINTENANCE_ORDER_HISTORICAL_READ_ONLY'));
   const parallel = await create();
   await act(tech, parallel.id, 'start', { downtime: false });
   const firstWorklistPage = await listMaintenanceWorkOrderWorklist(db, tech, { limit: '1' });

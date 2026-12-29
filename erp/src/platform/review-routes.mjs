@@ -214,12 +214,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fx/quotes/:id/export', async (request, reply) => {
-    const report = await exportFxQuoteDossier(pool, requireActor(request), request.params.id);
+    const report = await exportFxQuoteDossier(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-cotacao-cambial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fx/quotes/:id/comparison', async (request, reply) => {
-    const report = await compareFxQuoteVersion(pool, requireActor(request), request.params.id);
+    const report = await compareFxQuoteVersion(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-versoes-cambiais.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

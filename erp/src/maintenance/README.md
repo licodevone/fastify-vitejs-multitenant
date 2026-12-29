@@ -18,6 +18,8 @@ Use `completionStatus=ALL|ON_TIME|LATE|NO_DEADLINE` para consultar ordens conclu
 
 O painel de histórico, a consulta `GET /api/maintenance/orders/:id` e o respectivo dossiê aceitam `asOf=AAAA-MM-DD` para consultar a situação da ordem até o fim do dia UTC. O recorte inclui as transições que já ocorreram, com autoria e justificativa, e recompõe a situação e os campos de início e encerramento. Se a ordem ainda não havia sido solicitada, a consulta retorna 404.
 
+Use `orderActions=1` na ordem ou no dossiê para conferir as opções de início sem indisponibilidade, início com indisponibilidade, conclusão e cancelamento. O painel usa o diagnóstico de perfil, autoria, estado e indisponibilidade concorrente para oferecer os comandos. Cada execução revalida a situação sob as travas da ordem e do ativo. O histórico mantém as ações bloqueadas.
+
 ## Fila de ordens abertas
 
 `GET /api/maintenance/orders/worklist` lista ordens solicitadas e em andamento da filial para planejamento e manutenção. A fila ordena primeiro as indisponibilidades ativas, depois as demais ordens em andamento e, por fim, as solicitadas. Em cada grupo, a solicitação mais antiga aparece primeiro. A consulta aceita os filtros `type`, `priority` e `assetCode` para o código completo do ativo, além de `limit` entre 1 e 100 e `cursor` retornado na página anterior. A data prevista exibida vem do cadastro da ordem.

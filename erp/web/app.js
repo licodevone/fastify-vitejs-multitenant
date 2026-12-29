@@ -1968,14 +1968,14 @@ function renderMaintenance(container) {
     const path = `${base}/${encodeURIComponent(order.id)}`;
     const actions = `${path}/actions`;
     const dossier = element("a", "Baixar dossiê da ordem em JSON", "secondary");
-    dossier.href = `${path}/export`;
+    dossier.href = `${path}/export?orderActions=1`;
     controls.append(dossier);
     controls.append(renderMaintenanceParts(order, { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartCostEvidence(order, { api, element, makeTable }));
     controls.append(renderMaintenancePartCostBasis(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartPostingPreview(order, { api, element, makeTable }));
     controls.append(renderMaintenancePartPostingDrafts(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
-    controls.append(button("Histórico", () => {
+    controls.append(button("Histórico e ações", () => {
       const historyForm = element("form", undefined, "filter");
       const historySubmit = element("button", "Consultar histórico", "secondary");
       historySubmit.type = "submit";
@@ -1984,7 +1984,7 @@ function renderMaintenance(container) {
       output.setAttribute("aria-live", "polite");
       async function loadHistory() {
         const date = new FormData(historyForm).get("asOf");
-        const suffix = date ? `?${new URLSearchParams({ asOf: date })}` : "";
+        const suffix = `?${new URLSearchParams({ orderActions: "1", ...(date ? { asOf: date } : {}) })}`;
         historySubmit.disabled = true;
         output.textContent = "Carregando histórico…";
         try {
@@ -1992,6 +1992,26 @@ function renderMaintenance(container) {
           const download = element("a", "Baixar histórico consultado em JSON", "secondary");
           download.href = `${path}/export${suffix}`;
           output.replaceChildren(element("p", `${detail.summary} · ${states[detail.status]}`), download);
+          if (!detail.asOf) {
+            const { start, startDowntime, finish, cancel } = detail.orderActions;
+            const startChoices = [["false", "Não", start], ["true", "Sim", startDowntime]].filter(([, , option]) => option.allowed)
+              .map(([value, label]) => [value, label]);
+            if (startChoices.length) output.append(button("Iniciar", () => openOperationalForm("Iniciar manutenção", `${actions}/start`, [
+              { name: "downtime", label: "O ativo ficará indisponível?", boolean: true, options: { choices: startChoices } },
+            ])));
+            if (startDowntime.blocker === "ASSET_DOWNTIME_CONFLICT") {
+              output.append(element("p", "Já existe uma indisponibilidade em andamento para este ativo."));
+            }
+            if ([start, finish].some(option => option.blocker === "MAINTENANCE_SEGREGATION_REQUIRED")) {
+              output.append(element("p", "A execução da ordem exige uma pessoa distinta do solicitante."));
+            }
+            if (finish.allowed) output.append(button("Concluir", () => openOperationalForm("Concluir manutenção", `${actions}/finish`, [
+              { name: "reason", label: "Serviço realizado" },
+            ])));
+            if (cancel.allowed) output.append(button("Cancelar", () => openOperationalForm("Cancelar manutenção", `${actions}/cancel`, [
+              { name: "reason", label: "Justificativa" },
+            ])));
+          }
           if (detail.history.length) output.append(makeTable(["Ação", "Data", "Responsável", "Registro"],
             detail.history.map(event => [actionLabels[event.action] ?? event.action, activityDate(event.occurredAt),
               state.personas.find(person => person.id === event.actorId)?.name ?? event.actorId, event.reason || "—"])));
@@ -2003,17 +2023,6 @@ function renderMaintenance(container) {
       history.replaceChildren(element("h3", `Histórico de ${order.assetCode}`), historyForm, output);
       void loadHistory();
     }));
-    if (state.actor.role === "maintenance_planner" && order.status === "REQUESTED") {
-      controls.append(button("Cancelar", () => openOperationalForm("Cancelar manutenção", `${actions}/cancel`, [{ name: "reason", label: "Justificativa" }])));
-    }
-    if (state.actor.role === "maintenance_technician" && order.status === "REQUESTED") {
-      controls.append(button("Iniciar", () => openOperationalForm("Iniciar manutenção", `${actions}/start`, [
-        { name: "downtime", label: "O ativo ficará indisponível?", boolean: true, options: { choices: [["false", "Não"], ["true", "Sim"]] } },
-      ])));
-    }
-    if (state.actor.role === "maintenance_technician" && order.status === "IN_PROGRESS") {
-      controls.append(button("Concluir", () => openOperationalForm("Concluir manutenção", `${actions}/finish`, [{ name: "reason", label: "Serviço realizado" }])));
-    }
     return [order.assetCode, order.type === "preventive" ? "Preventiva" : "Corretiva", order.summary, states[order.status],
       order.status === "IN_PROGRESS" && order.downtime ? "Indisponível" : "—",
       ...(order.completionStatus ? [completionLabels[order.completionStatus]] : []), controls];
@@ -2182,6 +2191,8 @@ function renderProjectContract(project) {
   details.append(element("summary", "Contrato e medições internas"), output);
   const actor = state.actor;
   const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const reviewBlockers = { PROJECT_CONTRACT_ACCESS_DENIED: "Revisão reservada à controladoria",
+    PROJECT_MEASUREMENT_SEGREGATION: "A revisão exige outra pessoa" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const filters = element("form", undefined, "filter");
   filters.hidden = true;
@@ -2195,7 +2206,7 @@ function renderProjectContract(project) {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
     submit.disabled = true;
-    const params = new URLSearchParams({ limit: "50" });
+    const params = new URLSearchParams({ limit: "50", reviewAction: "1" });
     if (selected.status) params.set("status", selected.status);
     if (selected.asOf) params.set("asOf", selected.asOf);
     if (cursor) params.set("cursor", cursor);
@@ -2233,12 +2244,14 @@ function renderProjectContract(project) {
         const rows = measurements.map(record => {
           const controls = element("div", undefined, "filter");
           const dossier = element("a", "Baixar dossiê da medição em JSON", "secondary");
-          const cutoff = asOf ? `?${new URLSearchParams({ asOf })}` : "";
-          dossier.href = `${path}/measurements/${encodeURIComponent(record.id)}/export${cutoff}`;
+          const dossierParams = new URLSearchParams({ reviewAction: "1", ...(asOf ? { asOf } : {}) });
+          dossier.href = `${path}/measurements/${encodeURIComponent(record.id)}/export?${dossierParams}`;
           controls.append(dossier);
-          if (!asOf && actor.role === "controller" && record.status === "PENDING" && record.createdBy !== actor.id) {
+          if (record.reviewAction.allowed) {
             for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
               () => openOperationalForm(`${label} medição`, `${path}/measurements/${encodeURIComponent(record.id)}/review`, [reason], "", { decision })));
+          } else if (!asOf && record.status === "PENDING" && reviewBlockers[record.reviewAction.blocker]) {
+            controls.append(element("p", reviewBlockers[record.reviewAction.blocker]));
           }
           const milestone = project.milestones.find(row => row.id === record.milestoneId);
           return [record.reference, milestone?.name ?? "—", record.measuredOn, amount(record.amountMinor), record.evidenceReference,
@@ -7123,6 +7136,39 @@ function renderInvoiceBankCoverage(path) {
   return panel;
 }
 
+function renderInvoiceRefundReadiness(path) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  panel.append(element("summary", "Conferir saldo para reembolso"), output);
+  const url = `${path}/export?refundReadiness=1`;
+  const labels = { SALES_REFUND_ACCESS_DENIED: "O registro exige o perfil de Tesouraria",
+    SALES_REFUND_RETURN_EXHAUSTED: "Crédito da devolução esgotado", SALES_REFUND_INVOICE_EXHAUSTED: "Saldo da fatura esgotado",
+    SALES_REFUND_INVOICE_BALANCE_UNKNOWN: "Saldo da fatura indisponível" };
+  let loading = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    output.textContent = "Conferindo o saldo para reembolso…";
+    try {
+      const { currency, refundReadiness } = await api(url);
+      const amount = value => value === null ? "—" : accountingMoney(value, currency);
+      output.replaceChildren(element("p", `Saldo da fatura para reembolso · ${amount(refundReadiness.invoiceRefundableMinor)}`));
+      if (refundReadiness.returns.length) {
+        output.append(makeTable(["Devolução", "Já reembolsado", "Crédito remanescente", "Limite para esta devolução", "Registro"],
+          refundReadiness.returns.map(row => [row.returnId, amount(row.refundedMinor), amount(row.remainingCreditMinor),
+            amount(row.limitMinor), row.allowed ? "Disponível" : labels[row.blocker] ?? row.blocker])),
+        element("p", "Cada limite considera o saldo atual da fatura. Um reembolso reduz o saldo disponível para as demais devoluções."));
+      } else output.append(element("p", "Nenhuma devolução registrada nesta fatura."));
+      const download = element("a", "Baixar conferência em JSON", "secondary");
+      download.href = url;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return panel;
+}
+
 function renderSale(focus = false) {
   const detail = select("detail");
   const order = state.selectedSale;
@@ -7154,7 +7200,7 @@ function renderSale(focus = false) {
         dossier.href = `${path}/export`;
         if (key === "invoices" && ["treasury", "controller", "accounting_manager"].includes(state.actor.role)) {
           const controls = element("div");
-          controls.append(dossier, renderInvoiceBankCoverage(`${path}/bank-coverage`));
+          controls.append(dossier, renderInvoiceBankCoverage(`${path}/bank-coverage`), renderInvoiceRefundReadiness(path));
           if (["controller", "accounting_manager"].includes(state.actor.role)) controls.append(renderInvoiceLedgerReview(`${path}/ledger`));
           row.push(controls);
         } else row.push(dossier);

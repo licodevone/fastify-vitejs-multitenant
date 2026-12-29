@@ -478,6 +478,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Contabilidade. A prontidão empresarial mostra o primeiro impedimento de fechamento da competência, com revalidação no comando.
 - Estoque. O dossiê de transferência informa a disponibilidade das etapas conforme perfil, filial, situação e segregação de autoria.
 
+- Vendas. O dossiê da fatura mostra o limite reembolsável de cada devolução, considerando o crédito restante e o saldo da fatura.
+- Manutenção. O dossiê da ordem explica os bloqueios para iniciar, declarar indisponibilidade, concluir ou cancelar.
+- Projetos. A lista e o dossiê de medições mostram se o perfil autenticado pode registrar o parecer, com as mesmas verificações do comando.
+- Câmbio. O dossiê individual e a comparação entre versões preservam a data de corte UTC, inclusive na seleção da aprovação anterior.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

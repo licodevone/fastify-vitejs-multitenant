@@ -8,6 +8,11 @@ const idFormat = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$
 const utcFormat = /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const planner = 'maintenance_planner';
 const technician = 'maintenance_technician';
+const orderTransitions = new Map([
+  ['start', { role: technician, statuses: ['REQUESTED'] }],
+  ['finish', { role: technician, statuses: ['IN_PROGRESS'] }],
+  ['cancel', { role: planner, statuses: ['REQUESTED', 'IN_PROGRESS'] }],
+]);
 const pageSize = 100;
 const workOrderStatuses = ['REQUESTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
 const downtimeStatuses = new Set(['IN_PROGRESS', 'COMPLETED', 'CANCELLED']);
@@ -305,11 +310,34 @@ export async function exportMaintenanceWorkOrderWorklist(db, actor, filters) {
   return { schemaVersion: 1, ...page, ...(Object.keys(window).length ? { filters: window } : {}) };
 }
 
-export async function getWorkOrder(db, actor, id, { asOf } = {}) {
+function workOrderBlocker(actor, order, action) {
+  const transition = orderTransitions.get(action);
+  if (actor.role !== transition.role) return 'MAINTENANCE_ACCESS_DENIED';
+  if (action !== 'cancel' && order.requestedBy === actor.id) return 'MAINTENANCE_SEGREGATION_REQUIRED';
+  return transition.statuses.includes(order.status) ? null : 'MAINTENANCE_INVALID_STATE';
+}
+
+const activeDowntime = (company, branch, asset) => `SELECT 1 FROM erp_maintenance_order active_order
+  WHERE active_order.company_id = ${company} AND active_order.branch_id = ${branch} AND active_order.asset_code = ${asset}
+    AND active_order.downtime AND active_order.status = 'IN_PROGRESS'`;
+
+function describeWorkOrderActions(actor, order, hasActiveDowntime, historical) {
+  const blockerFor = action => historical ? 'MAINTENANCE_ORDER_HISTORICAL_READ_ONLY' : workOrderBlocker(actor, order, action);
+  const availability = blocker => ({ allowed: blocker === null, blocker });
+  const start = blockerFor('start');
+  return { start: availability(start), startDowntime: availability(start ?? (hasActiveDowntime ? 'ASSET_DOWNTIME_CONFLICT' : null)),
+    finish: availability(blockerFor('finish')), cancel: availability(blockerFor('cancel')) };
+}
+
+export async function getWorkOrder(db, actor, id, { asOf, orderActions } = {}) {
   requireRole(actor, planner, technician);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_MAINTENANCE_ORDER_CUTOFF');
   }
+  if (orderActions !== undefined && orderActions !== '1') {
+    fail(400, 'Use orderActions=1 para consultar as ações da ordem.', 'INVALID_MAINTENANCE_ORDER_ACTIONS');
+  }
+  const checkDowntime = orderActions === '1' && asOf === undefined && actor.role === technician;
   const { rows: [row] } = await db.query(
     `WITH bounds AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
      SELECT ${orders}, started_at < ends_at AS started_visible, finished_at < ends_at AS finished_visible, (
@@ -319,20 +347,23 @@ export async function getWorkOrder(db, actor, id, { asOf } = {}) {
        FROM erp_maintenance_order_history event
        WHERE event.company_id = work.company_id AND event.branch_id = work.branch_id AND event.order_id = work.id
          AND (ends_at IS NULL OR event.occurred_at < ends_at)
-     ) AS history FROM erp_maintenance_order work CROSS JOIN bounds
+     ) AS history ${checkDowntime ? `, EXISTS (${activeDowntime('work.company_id', 'work.branch_id', 'work.asset_code')}) AS active_downtime` : ''}
+     FROM erp_maintenance_order work CROSS JOIN bounds
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND (ends_at IS NULL OR requested_at < ends_at)`,
     [actor.companyId, actor.branchId, orderId(id), asOf ?? null],
   );
   if (!row) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
-  const { started_visible: started, finished_visible: finished, ...order } = row;
-  if (asOf === undefined) return order;
-  return {
+  const { started_visible: started, finished_visible: finished, active_downtime: hasActiveDowntime, ...order } = row;
+  const visible = asOf === undefined ? order : {
     ...order, asOf,
     status: finished ? order.status : started ? 'IN_PROGRESS' : 'REQUESTED',
     downtime: Boolean(started && order.downtime),
     startedAt: started ? order.startedAt : null, startedBy: started ? order.startedBy : null,
     finishedAt: finished ? order.finishedAt : null, finishedBy: finished ? order.finishedBy : null,
   };
+  return orderActions === '1'
+    ? { ...visible, orderActions: describeWorkOrderActions(actor, visible, hasActiveDowntime, asOf !== undefined) }
+    : visible;
 }
 
 export async function exportMaintenanceWorkOrder(db, actor, id, selection) {
@@ -356,14 +387,10 @@ export async function createWorkOrder(client, actor, input) {
 }
 
 async function startOrder(client, actor, previous, input) {
-  if (previous.status !== 'REQUESTED') fail(409, 'A ordem já foi iniciada ou encerrada.', 'MAINTENANCE_INVALID_STATE');
   if (typeof input.downtime !== 'boolean') fail(400, 'Informe se o ativo ficará indisponível.', 'INVALID_MAINTENANCE_DOWNTIME');
   const scope = [actor.companyId, actor.branchId, previous.assetCode];
   if (input.downtime) {
-    const existing = await client.query(
-      `SELECT id FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND asset_code = $3
-       AND downtime AND status = 'IN_PROGRESS' LIMIT 1`, scope,
-    );
+    const existing = await client.query(`${activeDowntime('$1', '$2', '$3')} LIMIT 1`, scope);
     if (existing.rowCount) fail(409, 'Já existe uma indisponibilidade em andamento para este ativo.', 'ASSET_DOWNTIME_CONFLICT');
   }
   const { rows: [order] } = await client.query(
@@ -379,8 +406,6 @@ async function startOrder(client, actor, previous, input) {
 }
 
 async function endOrder(client, actor, previous, action, input) {
-  const allowed = action === 'cancel' ? ['REQUESTED', 'IN_PROGRESS'] : ['IN_PROGRESS'];
-  if (!allowed.includes(previous.status)) fail(409, 'A ordem não admite essa transição.', 'MAINTENANCE_INVALID_STATE');
   const reason = text(input.reason, 'a justificativa', 400);
   const status = action === 'cancel' ? 'CANCELLED' : 'COMPLETED';
   await releaseRemainingMaintenanceParts(client, actor, previous.id, reason);
@@ -395,8 +420,9 @@ async function endOrder(client, actor, previous, action, input) {
 }
 
 export async function applyWorkOrderAction(client, actor, id, action, input = {}) {
-  if (!['start', 'finish', 'cancel'].includes(action)) fail(404, 'Ação de manutenção não encontrada.', 'INVALID_MAINTENANCE_ACTION');
-  requireRole(actor, action === 'cancel' ? planner : technician);
+  const transition = orderTransitions.get(action);
+  if (!transition) fail(404, 'Ação de manutenção não encontrada.', 'INVALID_MAINTENANCE_ACTION');
+  requireRole(actor, transition.role);
   const scope = [actor.companyId, actor.branchId, orderId(id)];
   // Asset locks serialize starts and endings across all orders of the same equipment.
   await client.query(
@@ -408,8 +434,9 @@ export async function applyWorkOrderAction(client, actor, id, action, input = {}
     `SELECT ${orders} FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
   );
   if (!previous) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
-  if (action !== 'cancel' && previous.requestedBy === actor.id) {
-    fail(403, 'O solicitante da ordem não pode executá-la.', 'MAINTENANCE_SEGREGATION_REQUIRED');
-  }
+  const blocker = workOrderBlocker(actor, previous, action);
+  if (blocker === 'MAINTENANCE_SEGREGATION_REQUIRED') fail(403, 'O solicitante da ordem não pode executá-la.', blocker);
+  if (blocker === 'MAINTENANCE_INVALID_STATE') fail(409,
+    action === 'start' ? 'A ordem já foi iniciada ou encerrada.' : 'A ordem não admite essa transição.', blocker);
   return action === 'start' ? startOrder(client, actor, previous, input) : endOrder(client, actor, previous, action, input);
 }
