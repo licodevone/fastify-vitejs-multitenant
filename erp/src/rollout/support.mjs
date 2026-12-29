@@ -294,7 +294,7 @@ function accumulatedStageMinutes(issue, measuredAt) {
 
 async function readRolloutSupport(db, actor, waveId,
   { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo,
-    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole, triageSummary, targetHours, targetStatus,
+    activityFrom, activityTo, idleHours, minimumIdleHours, maximumIdleHours, stageTiming, pendingRole, triageSummary, targetHours, targetStatus,
     targetBreakdown, asOf } = {}) {
   const keys = scope(actor, waveId);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
@@ -325,11 +325,14 @@ async function readRolloutSupport(db, actor, waveId,
   if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 2147483647)) {
     fail(400, 'Informe um número inteiro e não negativo de reaberturas.', 'INVALID_ROLLOUT_SUPPORT_MINIMUM_REOPENS');
   }
-  const minimumIdle = typeof minimumIdleHours === 'string' && /^(?:0|[1-9]\d{0,4})$/.test(minimumIdleHours)
-    ? Number(minimumIdleHours) : minimumIdleHours;
+  const parseIdleHours = bound => typeof bound === 'string' && /^(?:0|[1-9]\d{0,4})$/.test(bound) && bound.trim() === bound
+    ? Number(bound) : bound;
+  const minimumIdle = parseIdleHours(minimumIdleHours);
+  const maximumIdle = parseIdleHours(maximumIdleHours);
   if ((idleHours !== undefined && idleHours !== '1')
-      || (minimumIdle !== undefined && (!Number.isInteger(minimumIdle) || minimumIdle < 0 || minimumIdle > 87600))) {
-    fail(400, 'Use idleHours=1 ou informe um mínimo de 0 a 87600 horas completas sem atividade.',
+      || [minimumIdle, maximumIdle].some(bound => bound !== undefined && (!Number.isInteger(bound) || bound < 0 || bound > 87600))
+      || (minimumIdle !== undefined && maximumIdle !== undefined && minimumIdle > maximumIdle)) {
+    fail(400, 'Use idleHours=1 ou informe uma faixa crescente de 0 a 87600 horas completas sem atividade.',
       'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS');
   }
   if ((stageTiming !== undefined && stageTiming !== '1')
@@ -348,7 +351,7 @@ async function readRolloutSupport(db, actor, waveId,
   if (targetBreakdown !== undefined && (targetBreakdown !== '1' || target === undefined)) {
     fail(400, 'Use targetBreakdown=1 com uma meta em horas.', 'INVALID_ROLLOUT_SUPPORT_TARGET_BREAKDOWN');
   }
-  const includeIdle = idleHours === '1' || minimumIdle !== undefined;
+  const includeIdle = idleHours === '1' || minimumIdle !== undefined || maximumIdle !== undefined;
   const includeTriage = triageSummary === '1';
   const { rows } = await db.query(`WITH scoped_wave AS (
       SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
@@ -396,6 +399,7 @@ async function readRolloutSupport(db, actor, waveId,
         AND ($13::date IS NULL OR last_activity_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
         AND ($14::date IS NULL OR last_activity_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($16::integer IS NULL OR idle_hours >= $16)
+        AND ($23::integer IS NULL OR idle_hours <= $23)
         AND ($17::text IS NULL OR pending_role = $17)
     ), filtered AS (
       SELECT * FROM selected WHERE ($20::text IS NULL OR target_status = $20)
@@ -454,7 +458,8 @@ async function readRolloutSupport(db, actor, waveId,
     ORDER BY issue.created_at DESC, issue.id DESC`,
   [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
     openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle || includeTriage,
-    minimumIdle ?? null, pendingRole ?? null, includeTriage, target ?? null, targetStatus ?? null, targetBreakdown === '1', asOf ?? null]);
+    minimumIdle ?? null, pendingRole ?? null, includeTriage, target ?? null, targetStatus ?? null, targetBreakdown === '1', asOf ?? null,
+    maximumIdle ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const activityFiltered = activityFrom !== undefined || activityTo !== undefined;
@@ -470,7 +475,8 @@ async function readRolloutSupport(db, actor, waveId,
   })) : [];
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
     limit: pageLimit === limit ? undefined : size, minimumReopens: minimum,
-    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole, triageSummary,
+    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, maximumIdleHours: maximumIdle,
+    stageTiming, pendingRole, triageSummary,
     targetHours: target, targetStatus, targetBreakdown, asOf })
     .filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;

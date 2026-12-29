@@ -405,6 +405,19 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.deepEqual(await exportBudgetRegistry(db, approver, nextBudgets), {
     schemaVersion: 1, filters: { ...nextBudgets, limit: 2 }, ...budgetSecondPage,
   });
+  const exactLimitSelection = { status: 'DRAFT', minLimitMinor: '100', maxLimitMinor: '100', limit: '2' };
+  const exactLimitPage = await listBudgetRegistry(db, approver, exactLimitSelection);
+  assert.deepEqual(exactLimitPage, budgetPage);
+  assert.deepEqual(await listBudgetRegistry(db, approver, { ...exactLimitSelection, cursor: exactLimitPage.nextCursor }), budgetSecondPage);
+  const largeLimitSelection = { status: 'APPROVED', currency: largeBudget.currency, minLimitMinor: String(largeBudget.amountMinor),
+    maxLimitMinor: String(largeBudget.amountMinor), limit: 1 };
+  const largeLimitPage = await listBudgetRegistry(db, approver, largeLimitSelection);
+  assert.equal(largeLimitPage.total, '1');
+  assert.deepEqual(largeLimitPage.budgets.map(row => row.id), [largeBudget.id]);
+  assert.deepEqual(await exportBudgetRegistry(db, approver, largeLimitSelection),
+    { schemaVersion: 1, filters: largeLimitSelection, ...largeLimitPage });
+  await assert.rejects(listBudgetRegistry(null, approver, { minLimitMinor: '2', maxLimitMinor: '1' }),
+    { code: 'INVALID_BUDGET_REGISTRY_AMOUNT' });
   await assert.rejects(listBudgetRegistry(db, remote, nextBudgets), { code: 'INVALID_BUDGET_REGISTRY_CURSOR' });
   assert.deepEqual(await exportBudgetRegistry(db, approver, { status: 'APPROVED' }),
     { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedRegistry });

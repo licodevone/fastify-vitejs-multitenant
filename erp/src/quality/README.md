@@ -38,6 +38,8 @@ O inspetor cadastra uma revisão de especificação por SKU e filial e a gerênc
 
 Use `summary=1` na consulta e na exportação de especificações para obter as contagens de revisões ativas, retiradas e em rascunho, em texto decimal. Os totais cobrem todo o recorte antes do cursor. Com `asOf`, as contagens usam a situação no fim do dia UTC consultado. O painel solicita esse resumo ao abrir a lista e ao aplicar filtros.
 
+Use `revision` para localizar um número exato de revisão. O painel e o JSON combinam esse filtro com SKU, situação e data de corte antes de calcular o resumo e a paginação.
+
 A consulta e o JSON aceitam `asOf=AAAA-MM-DD` para ver as revisões e os eventos até o fim do dia informado em UTC. O filtro `status` considera a situação naquela data, e a paginação usa somente revisões já cadastradas no corte. No painel histórico, os eventos ficam disponíveis para conferência, e as decisões sobre revisões ficam na consulta atual.
 
 A consulta e o JSON combinam `sku` com `status` (`DRAFT`, `ACTIVE` ou `RETIRED`) antes da paginação. Se houver mais revisões, envie o `nextCursor` da página em `cursor` com os mesmos filtros. A ordenação usa data de criação e UUID, e o cursor precisa pertencer à filial. `limit` permite reduzir a página de 100 revisões. O painel exporta o recorte exibido.

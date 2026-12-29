@@ -538,6 +538,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Dados mestres. A fila de evidências de manifestos filtra pelo intervalo de registro em UTC, separado das datas de corte e de parecer.
 - RH. A consulta de posições combina busca literal por título, equipe e posição superior direta.
 
+- Tesouraria. O registro e o dossiê do plano de liquidez informam se o perfil pode emitir parecer e o motivo do bloqueio.
+- Qualidade. A fila de especificações filtra pelo número exato da revisão, inclusive no corte histórico.
+- Implantação. A fila de suporte pós-corte aceita uma faixa inclusiva de horas completas sem atividade.
+- Orçamento. O cadastro de dotações filtra por faixa inclusiva do limite em unidades monetárias mínimas antes da contagem e da paginação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

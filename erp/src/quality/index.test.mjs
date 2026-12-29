@@ -650,6 +650,20 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       { total: '0', draft: '0', active: '0', retired: '0' });
     await assert.rejects(listQualitySpecifications(null, inspector, { summary: 'false' }),
       { code: 'INVALID_QUALITY_SPECIFICATION_SUMMARY' });
+    const revisionFilters = { ...summaryCutoff, revision: String(specification.revision), status: 'ACTIVE' };
+    const byRevision = await listQualitySpecifications(db, inspector, revisionFilters);
+    assert.deepEqual(byRevision, {
+      specifications: historicalNext.specifications, truncated: false,
+      summary: { total: '1', draft: '0', active: '1', retired: '0' },
+    });
+    assert.deepEqual(await exportQualitySpecifications(db, inspector, revisionFilters), {
+      schemaVersion: 1, filters: { ...revisionFilters, revision: specification.revision }, ...byRevision,
+    });
+    assert.deepEqual((await listQualitySpecifications(db, inspector, { ...revisionFilters, asOf: '2024-02-01' })).specifications, []);
+    assert.deepEqual((await listQualitySpecifications(db, other, revisionFilters)).specifications, []);
+    for (const revision of ['0', '01', '1.5', '1\n', '2147483648']) {
+      await assert.rejects(listQualitySpecifications(null, inspector, { revision }), { code: 'INVALID_QUALITY_SPECIFICATION_REVISION' });
+    }
     assert.deepEqual((await listQualitySpecifications(db, inspector, { ...cutoff, asOf: '2024-02-04', status: 'ACTIVE' }))
       .specifications.map(row => [row.id, row.activatedAt.toISOString(), row.retiredAt]), [[strict.id, '2024-02-04T00:00:00.000Z', null]]);
     assert.deepEqual((await listQualitySpecifications(db, other, cutoff)).specifications, []);

@@ -42,8 +42,19 @@ async function lockSpecificationScope(client, scope) {
   await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', ['quality-specification:' + JSON.stringify(scope)]);
 }
 
-export async function listQualitySpecifications(db, actor, { sku, status, cursor, limit = pageSize, asOf, summary } = {}) {
+function requestedRevision(revision) {
+  if (revision === undefined) return undefined;
+  const value = typeof revision === 'string' && /^[1-9][0-9]{0,9}$/.test(revision) && revision.trim() === revision
+    ? Number(revision) : revision;
+  if (!Number.isInteger(value) || value < 1 || value > 2147483647) {
+    fail(400, 'Informe um número inteiro de revisão entre 1 e 2147483647.', 'INVALID_QUALITY_SPECIFICATION_REVISION');
+  }
+  return value;
+}
+
+export async function listQualitySpecifications(db, actor, { sku, status, revision, cursor, limit = pageSize, asOf, summary } = {}) {
   authorize(actor);
+  const selectedRevision = requestedRevision(revision);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_QUALITY_SPECIFICATION_CUTOFF');
   }
@@ -74,6 +85,7 @@ export async function listQualitySpecifications(db, actor, { sku, status, cursor
       WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR sku = $3)
         AND (until IS NULL OR created_at < until)
         AND ($4::text IS NULL OR historical.status = $4)
+        AND ($9::integer IS NULL OR revision = $9)
     ), page AS (
       SELECT * FROM scoped WHERE ($5::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor))
       ORDER BY "createdAt" DESC, id DESC LIMIT $6
@@ -85,7 +97,8 @@ export async function listQualitySpecifications(db, actor, { sku, status, cursor
         'active', (count(*) FILTER (WHERE status = 'ACTIVE'))::text,
         'retired', (count(*) FILTER (WHERE status = 'RETIRED'))::text)
       FROM scoped) END AS summary`,
-    [...scope(actor, sku === undefined ? null : validateSku(sku)), status ?? null, cursor ?? null, size + 1, asOf ?? null, summary === '1'],
+    [...scope(actor, sku === undefined ? null : validateSku(sku)), status ?? null, cursor ?? null, size + 1, asOf ?? null,
+      summary === '1', selectedRevision ?? null],
   );
   if (!report.cursorFound) fail(400, 'Use um cursor de especificação desta filial.', 'INVALID_QUALITY_SPECIFICATION_CURSOR');
   const specifications = report.specifications.slice(0, size).map(row => {
@@ -104,10 +117,11 @@ export async function listQualitySpecifications(db, actor, { sku, status, cursor
     ...(summary === '1' ? { summary: report.summary } : {}) };
 }
 
-export async function exportQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf, summary } = {}) {
-  const registry = await listQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf, summary });
+export async function exportQualitySpecifications(db, actor, { sku, status, revision, cursor, limit, asOf, summary } = {}) {
+  const registry = await listQualitySpecifications(db, actor, { sku, status, revision, cursor, limit, asOf, summary });
   const filters = { sku: sku ?? null,
-    ...Object.fromEntries(Object.entries({ status, asOf, summary, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : Number(limit) })
+    ...Object.fromEntries(Object.entries({ status, asOf, summary, revision: revision === undefined ? undefined : Number(revision),
+      cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : Number(limit) })
       .filter(([, value]) => value !== undefined)) };
   return { schemaVersion: 1, filters, ...registry };
 }

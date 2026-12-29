@@ -1517,6 +1517,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityPremiseFile.headers['content-disposition'], 'attachment; filename="dossie-plano-liquidez.json"');
   assert.equal(liquidityPremiseFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(liquidityPremiseFile.json(), { schemaVersion: 1, plan: liquidityDraft.json().plan });
+  const pendingLiquidityActionQuery = new URLSearchParams({ planId: liquidityDraft.json().plan.id, reviewAction: '1' });
+  const liquidityReviewRegistry = await get(`${liquidityPath}?${pendingLiquidityActionQuery}`, controller);
+  assert.deepEqual(liquidityReviewRegistry.plans[0].reviewAction, { allowed: true, blocker: null });
+  const liquidityReviewDossier = await get(`${liquidityPremisePath}?reviewAction=1`, controller);
+  assert.deepEqual(liquidityReviewDossier.plan.reviewAction, liquidityReviewRegistry.plans[0].reviewAction);
+  assert.equal((await get(`${liquidityPath}?${pendingLiquidityActionQuery}`, treasury)).plans[0].reviewAction.blocker, 'LIQUIDITY_PLAN_ACCESS_DENIED');
   assert.equal((await app.inject({ url: `${liquidityRecordPath}/projection`, headers: { cookie: treasury } })).statusCode, 409);
   const liquidityExportPath = `${liquidityRecordPath}/projection/export`;
   await get(liquidityExportPath, treasury, 409);
@@ -2881,11 +2887,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${specificationUrl}/export?${specificationPageQuery}`, inspector), {
     schemaVersion: 1, filters: specificationPageFilters, ...specificationPage,
   });
-  const specificationSummaryQuery = `${specificationPageQuery}&summary=1`;
+  const specificationRevision = specificationDraft.json().specification.revision;
+  const specificationSummaryQuery = `${specificationPageQuery}&summary=1&revision=${specificationRevision}`;
   const specificationSummary = await get(`${specificationUrl}?${specificationSummaryQuery}`, inspector);
   assert.deepEqual(specificationSummary, { ...specificationPage, summary: { total: '1', draft: '0', active: '1', retired: '0' } });
   assert.deepEqual(await get(`${specificationUrl}/export?${specificationSummaryQuery}`, inspector),
-    { schemaVersion: 1, filters: { ...specificationPageFilters, summary: '1' }, ...specificationSummary });
+    { schemaVersion: 1, filters: { ...specificationPageFilters, summary: '1', revision: specificationRevision }, ...specificationSummary });
   const inspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
   assert.equal(inspectable.statusCode, 200, inspectable.payload);
   assert.equal(inspectable.json().orders.find(order => order.id === production.id).specification.id, specificationId);
@@ -5412,6 +5419,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${budgetRegistryExportPath}?${budgetRegistryQuery}`, requester), {
     schemaVersion: 1, filters: budgetRegistryFilters, ...scopedAllocations,
   });
+  const exactBudgetLimit = String(scopedAllocations.budgets[0].amountMinor);
+  const budgetLimitFilters = { ...budgetRegistryFilters, minLimitMinor: exactBudgetLimit, maxLimitMinor: exactBudgetLimit, limit: 1 };
+  const budgetLimitQuery = new URLSearchParams(budgetLimitFilters);
+  const budgetLimitPage = await get(`/api/budget/registry?${budgetLimitQuery}`, requester);
+  assert.deepEqual(budgetLimitPage.budgets, scopedAllocations.budgets);
+  assert.equal(budgetLimitPage.total, '1');
+  assert.deepEqual(await get(`${budgetRegistryExportPath}?${budgetLimitQuery}`, requester),
+    { schemaVersion: 1, filters: budgetLimitFilters, ...budgetLimitPage });
   budgetRegistryQuery.set('limit', '1');
   budgetRegistryQuery.set('cursor', limit.json().budget.id);
   const terminalBudgetPage = await get(`/api/budget/registry?${budgetRegistryQuery}`, requester);
@@ -8410,7 +8425,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(branchHistoricalSupport, { ...branchSupportOverview, filters: { ...branchSupportOverview.filters, asOf: branchSupportCutoff } });
   assert.deepEqual(await get(`${branchHistoricalSupportPath}&download=1`, rolloutPlanner), branchHistoricalSupport);
   assert.equal((await get(`${branchSupportPath}&asOf=2026-02-30`, rolloutPlanner, 400)).code, 'INVALID_BRANCH_ROLLOUT_SUPPORT_CUTOFF');
-  const idleSupportQuery = 'idleHours=1&minimumIdleHours=0';
+  const idleSupportQuery = 'idleHours=1&minimumIdleHours=0&maximumIdleHours=87600';
   const supportTargetQuery = 'targetHours=24&targetStatus=WITHIN_TARGET';
   const branchSupportTargetPath = `${branchSupportPath}&${supportTargetQuery}`;
   const branchSupportTarget = await get(branchSupportTargetPath, rolloutPlanner);
@@ -8438,7 +8453,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(idleSupport.issues.map(row => [row.id, row.idleHours, row.lastActivityAt]),
     [[reportedIssue.json().issue.id, '0', reportedIssue.json().issue.createdAt]]);
   assert.deepEqual(await get(`${supportPath}/export?${idleSupportQuery}`, rolloutPlanner), {
-    schemaVersion: 1, waveId: wave.json().wave.id, filters: { idleHours: '1', minimumIdleHours: 0 }, ...idleSupport,
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { idleHours: '1', minimumIdleHours: 0, maximumIdleHours: 87600 }, ...idleSupport,
   });
   const supportTimingQuery = 'stageTiming=1&pendingRole=rollout_planner';
   const supportTiming = await get(`${supportPath}?${supportTimingQuery}`, rolloutPlanner);

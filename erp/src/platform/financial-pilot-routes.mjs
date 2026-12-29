@@ -27,7 +27,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
   const liquidityPath = '/api/treasury/liquidity-plans';
-  app.get(liquidityPath, async request => listLiquidityPlans(pool, requireActor(request), request.query));
+  app.get(liquidityPath, async (request, reply) => {
+    const report = await listLiquidityPlans(pool, requireActor(request), request.query);
+    if (request.query.reviewAction === '1') reply.header('Cache-Control', 'private, no-store');
+    return report;
+  });
   app.get(`${liquidityPath}/:id/bank-opening`, async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool, client => compareLiquidityBankOpening(client, actor, request.params.id, request.query),

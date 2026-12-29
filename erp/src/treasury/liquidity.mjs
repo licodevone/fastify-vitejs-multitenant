@@ -51,6 +51,25 @@ function validateRecordedThrough(value) {
   }
 }
 
+function includeReviewAction(value) {
+  if (value !== undefined && value !== '1') {
+    fail(400, 'Use reviewAction=1 para consultar a disponibilidade de parecer.', 'INVALID_LIQUIDITY_PLAN_REVIEW_ACTION');
+  }
+  return value === '1';
+}
+
+function planReviewBlocker(actor, plan) {
+  if (actor.role !== 'controller') return 'LIQUIDITY_PLAN_ACCESS_DENIED';
+  if (plan.createdBy === actor.id) return 'LIQUIDITY_PLAN_SEGREGATION';
+  return plan.status === 'PENDING' ? null : 'LIQUIDITY_PLAN_ALREADY_REVIEWED';
+}
+
+function withReviewAction(actor, plan, requested, recordedThrough) {
+  if (!requested) return plan;
+  const blocker = recordedThrough === undefined ? planReviewBlocker(actor, plan) : 'LIQUIDITY_PLAN_HISTORICAL_READ_ONLY';
+  return { ...plan, reviewAction: { allowed: blocker === null, blocker } };
+}
+
 async function getPlan(db, parameters, id, { lock = false, recordedThrough } = {}) {
   const { rows: [plan] } = await db.query(`${selectPlan(utcCutoff('$4'))} AND plan.id = $3${lock ? ' FOR UPDATE OF plan' : ''}`,
     [...parameters, id, recordedThrough ?? null]);
@@ -59,10 +78,11 @@ async function getPlan(db, parameters, id, { lock = false, recordedThrough } = {
 }
 
 async function readLiquidityPlanRegistry(db, actor, {
-  status, currency, reference, from, to, planId, cursor, limit, includeTotal, recordedThrough, reviewedFrom, reviewedTo,
+  status, currency, reference, from, to, planId, cursor, limit, includeTotal, recordedThrough, reviewedFrom, reviewedTo, reviewAction,
 } = {}) {
   const parameters = scope(actor);
   validateRecordedThrough(recordedThrough);
+  const diagnose = includeReviewAction(reviewAction);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os planos de liquidez.', 'INVALID_LIQUIDITY_PLAN_STATUS');
   }
@@ -115,10 +135,11 @@ async function readLiquidityPlanRegistry(db, actor, {
     recordedThrough ?? null, reviewedFrom ?? null, reviewedTo ?? null,
   ]);
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de plano desta filial.', 'INVALID_LIQUIDITY_PLAN_CURSOR');
-  const plans = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, ...plan }) => plan) : [];
+  const plans = rows[0].id ? rows.slice(0, size)
+    .map(({ cursorFound, total, ...plan }) => withReviewAction(actor, plan, diagnose, recordedThrough)) : [];
   const truncated = rows.length > size;
   const filters = Object.fromEntries(Object.entries({ status: status ?? null, currency, reference: search, from, to, planId: id,
-    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, includeTotal, recordedThrough, reviewedFrom, reviewedTo })
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, includeTotal, recordedThrough, reviewedFrom, reviewedTo, reviewAction })
     .filter(([, value]) => value !== undefined));
   return { filters, registry: { plans, truncated, ...(truncated ? { nextCursor: plans.at(-1).id } : {}),
     ...(includeTotal === '1' ? { total: rows[0].total } : {}) } };
@@ -133,11 +154,14 @@ export async function exportLiquidityPlanRegistry(db, actor, selection) {
   return { schemaVersion: 1, filters, ...registry };
 }
 
-export async function exportLiquidityPlanDossier(db, actor, id, { recordedThrough } = {}) {
+export async function exportLiquidityPlanDossier(db, actor, id, { recordedThrough, reviewAction } = {}) {
   const parameters = scope(actor);
   validateRecordedThrough(recordedThrough);
+  const diagnose = includeReviewAction(reviewAction);
   const plan = await getPlan(db, parameters, identifier(id), { recordedThrough });
-  return { schemaVersion: 1, ...(recordedThrough === undefined ? {} : { filters: { recordedThrough } }), plan };
+  const filters = { ...(recordedThrough === undefined ? {} : { recordedThrough }), ...(diagnose ? { reviewAction } : {}) };
+  return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}),
+    plan: withReviewAction(actor, plan, diagnose, recordedThrough) };
 }
 
 export async function createLiquidityPlan(client, actor, { reference, currency, asOf, through, openingMinor, minimumMinor, reason } = {}) {
@@ -162,8 +186,9 @@ export async function reviewLiquidityPlan(client, actor, id, { decision, reason 
   const parameters = scope(actor, ['controller']);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_LIQUIDITY_PLAN_DECISION');
   const plan = await getPlan(client, parameters, identifier(id), { lock: true });
-  if (plan.createdBy === actor.id) fail(403, 'A decisão exige revisão independente.', 'LIQUIDITY_PLAN_SEGREGATION');
-  if (plan.status !== 'PENDING') fail(409, 'O plano já recebeu uma decisão.', 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
+  const blocker = planReviewBlocker(actor, plan);
+  if (blocker === 'LIQUIDITY_PLAN_SEGREGATION') fail(403, 'A decisão exige revisão independente.', blocker);
+  if (blocker === 'LIQUIDITY_PLAN_ALREADY_REVIEWED') fail(409, 'O plano já recebeu uma decisão.', blocker);
   const { rowCount } = await client.query(`INSERT INTO erp_liquidity_plan_review (plan_id, created_by, status, reason, reviewed_by)
     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (plan_id) DO NOTHING`,
   [plan.id, plan.createdBy, decision === 'approve' ? 'APPROVED' : 'REJECTED', requiredText(reason, 'a justificativa da decisão', 400), actor.id]);

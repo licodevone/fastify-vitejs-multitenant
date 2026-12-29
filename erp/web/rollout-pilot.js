@@ -751,6 +751,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       field('asOf', 'Situação até (UTC)', { optional: true, type: 'date' }),
       field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }),
       field('minimumIdleHours', 'Mínimo de horas sem atividade', { optional: true, type: 'number', min: 0, max: 87600 }),
+      field('maximumIdleHours', 'Máximo de horas sem atividade', { optional: true, type: 'number', min: 0, max: 87600 }),
       field('targetHours', 'Meta de encerramento desde a abertura (h)', { optional: true, type: 'number', min: 1, max: 87600 }),
       field('targetStatus', 'Cumprimento da meta', { optional: true,
         choices: [['', 'Todas'], ['OVERDUE', 'Prazo excedido'], ['WITHIN_TARGET', 'Dentro do prazo']] }), submit);

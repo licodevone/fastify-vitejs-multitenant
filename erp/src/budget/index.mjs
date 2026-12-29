@@ -74,7 +74,9 @@ function budgetApprovalBlocker(actor, budget) {
   return budget.status === 'DRAFT' ? null : 'BUDGET_INVALID_STATE';
 }
 
-async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency, cursor, limit, approvalAction } = {}) {
+async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency, cursor, limit, approvalAction,
+  minLimitMinor, maxLimitMinor,
+} = {}) {
   authorize(actor, readRoles);
   if (approvalAction !== undefined && approvalAction !== '1') {
     fail(400, 'Use approvalAction=1 para consultar a disponibilidade da aprovação.', 'INVALID_BUDGET_APPROVAL_ACTION');
@@ -82,6 +84,7 @@ async function readBudgetRegistry(db, actor, { status, costCenterCode, period, c
   if (status !== undefined && !['DRAFT', 'APPROVED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as dotações.', 'INVALID_BUDGET_STATUS');
   }
+  validateAmountRange(minLimitMinor, maxLimitMinor, 'INVALID_BUDGET_REGISTRY_AMOUNT');
   const code = normalizeCostCenterCode(costCenterCode);
   const selectedPeriod = period === undefined ? null : periodDate(period);
   const selectedCurrency = currency === undefined ? null : validCurrency(currency);
@@ -101,6 +104,7 @@ async function readBudgetRegistry(db, actor, { status, costCenterCode, period, c
          AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM erp_cost_center center
            WHERE center.company_id = lim.company_id AND center.branch_id = lim.branch_id AND center.id = lim.cost_center_id AND center.code = $4))
          AND ($5::date IS NULL OR lim.period = $5) AND ($6::text IS NULL OR lim.currency = $6)
+         AND ($10::numeric IS NULL OR lim.amount_minor >= $10) AND ($11::numeric IS NULL OR lim.amount_minor <= $11)
      ), anchor AS (
        SELECT period, cost_center_id, currency FROM filtered WHERE id = $7::uuid
      ), page AS (
@@ -121,6 +125,7 @@ async function readBudgetRegistry(db, actor, { status, costCenterCode, period, c
      ) totals ON lim.id IS NOT NULL
      ORDER BY lim.period DESC, lim.cost_center_id, lim.currency`, [
       ...scope, status ?? null, code ?? null, selectedPeriod, selectedCurrency, cursor ?? null, paged ? size + 1 : size, paged,
+      minLimitMinor ?? null, maxLimitMinor ?? null,
     ],
   );
   if (!budgets.rows[0].cursorFound) fail(400, 'Use um cursor do recorte de dotações consultado.', 'INVALID_BUDGET_REGISTRY_CURSOR');
@@ -138,7 +143,7 @@ async function readBudgetRegistry(db, actor, { status, costCenterCode, period, c
      UNION (SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2 AND id = ANY($4::uuid[]))
      ORDER BY code`, [...scope, code ?? null, paged ? page.map(row => row.costCenterId) : []],
   );
-  const filters = Object.fromEntries(Object.entries({ status, costCenterCode: code, period, currency, approvalAction,
+  const filters = Object.fromEntries(Object.entries({ status, costCenterCode: code, period, currency, approvalAction, minLimitMinor, maxLimitMinor,
     cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { filters, registry: { centers: centers.rows.map(centerRow), budgets: page,
     ...(paged ? { total: budgets.rows[0].total, nextCursor: budgets.rows.length > size ? page.at(-1).id : null } : {}) } };

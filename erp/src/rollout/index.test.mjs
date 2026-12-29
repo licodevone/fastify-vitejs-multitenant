@@ -1581,6 +1581,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
           { schemaVersion: 1, waveId: id, filters: { minimumIdleHours: 24, limit: 1 }, ...idlePage });
         assert.deepEqual(await listRolloutSupport(client, planner, id, { ...idleSelection, cursor: older.id }),
           { ...idlePage, issues: [] });
+        const boundedIdle = { ...idleSelection, maximumIdleHours: '25' };
+        assert.deepEqual(await exportRolloutSupport(client, planner, id, boundedIdle),
+          { schemaVersion: 1, waveId: id, filters: { minimumIdleHours: 24, maximumIdleHours: 25, limit: 1 }, ...idlePage });
+        const maximumOnly = await listRolloutSupport(client, planner, id, { maximumIdleHours: '23' });
+        assert.deepEqual(maximumOnly.issues.map(item => [item.id, item.idleHours]), [[started.id, '23']]);
+        assert.equal(maximumOnly.counts.total, '1');
+        assert.deepEqual((await listRolloutSupport(client, planner, id, { ...boundedIdle, maximumIdleHours: '24' })).issues, []);
+        for (const bound of ['23', '87601', '24\n']) {
+          await assert.rejects(listRolloutSupport(null, planner, id, { ...boundedIdle, maximumIdleHours: bound }),
+            { code: 'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS' });
+        }
         const targetSelection = { targetHours: '27', category: 'OPERATIONAL', limit: '1' };
         const overdue = await listRolloutSupport(client, planner, id, { ...targetSelection, targetStatus: 'OVERDUE' });
         assert.deepEqual(overdue.targetSummary, { overdue: '1', withinTarget: '1' });
@@ -1697,6 +1708,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         assert.deepEqual(await exportRolloutSupport(client, approver, id, historicalFilters), {
           schemaVersion: 1, waveId: id, filters: { ...historicalFilters, targetHours: 50, minimumReopens: 0 }, ...historical,
         });
+        assert.deepEqual(await listRolloutSupport(client, approver, id, { ...historicalFilters, maximumIdleHours: '23' }), historical);
+        assert.equal((await listRolloutSupport(client, approver, id, { ...historicalFilters, maximumIdleHours: '22' })).counts.total, '0');
         assert.deepEqual((await listRolloutSupport(client, planner, id, { ...historicalFilters, asOf: '2025-06-02' }))
           .issues.map(row => [row.reference, row.status, row.reopenCount]),
         [['TENDENCIA-NOVA', 'OPEN', '0'], ['TENDENCIA-ANTERIOR', 'IN_PROGRESS', '1']]);

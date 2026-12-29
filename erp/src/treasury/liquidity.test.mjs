@@ -23,6 +23,7 @@ test('plano rejeita perfil, data e valores inválidos antes de consultar o banco
   await assert.rejects(listLiquidityPlans(db, { ...treasury, role: 'sales' }, { status: 'APPROVED' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
   await assert.rejects(exportLiquidityPlanRegistry(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
   await assert.rejects(listLiquidityPlans(db, treasury, { includeTotal: 'yes' }), { code: 'INVALID_LIQUIDITY_PLAN_TOTAL' });
+  await assert.rejects(listLiquidityPlans(db, treasury, { reviewAction: '0' }), { code: 'INVALID_LIQUIDITY_PLAN_REVIEW_ACTION' });
   await assert.rejects(listLiquidityPlans(db, treasury, { recordedThrough: '2025-02-29' }), { code: 'INVALID_LIQUIDITY_PLAN_RECORDED_THROUGH' });
   await assert.rejects(exportLiquidityPlanDossier(db, treasury, randomUUID(), { recordedThrough: '2026-12-01T00:00:00Z' }),
     { code: 'INVALID_LIQUIDITY_PLAN_RECORDED_THROUGH' });
@@ -63,6 +64,18 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(plan.openingMinor, scenario.openingMinor);
     assert.equal(plan.status, 'PENDING');
     assert.deepEqual(await exportLiquidityPlanDossier(pool, controller, plan.id), { schemaVersion: 1, plan });
+    const actionSelection = { planId: plan.id, reviewAction: '1' };
+    const reviewList = await listLiquidityPlans(pool, controller, actionSelection);
+    assert.deepEqual(reviewList.plans, [{ ...plan, reviewAction: { allowed: true, blocker: null } }]);
+    assert.deepEqual(await exportLiquidityPlanRegistry(pool, controller, actionSelection),
+      { schemaVersion: 1, filters: { status: null, ...actionSelection }, ...reviewList });
+    assert.deepEqual(await exportLiquidityPlanDossier(pool, controller, plan.id, { reviewAction: '1' }),
+      { schemaVersion: 1, filters: { reviewAction: '1' }, plan: reviewList.plans[0] });
+    assert.equal((await listLiquidityPlans(pool, treasury, actionSelection)).plans[0].reviewAction.blocker, 'LIQUIDITY_PLAN_ACCESS_DENIED');
+    assert.equal((await listLiquidityPlans(pool, { ...controller, id: treasury.id }, actionSelection)).plans[0].reviewAction.blocker,
+      'LIQUIDITY_PLAN_SEGREGATION');
+    assert.equal((await listLiquidityPlans(pool, controller, { ...actionSelection, recordedThrough: plan.createdAt.toISOString().slice(0, 10) }))
+      .plans[0].reviewAction.blocker, 'LIQUIDITY_PLAN_HISTORICAL_READ_ONLY');
     await assert.rejects(exportLiquidityPlanDossier(pool, { ...treasury, branchId: 'mg' }, plan.id), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
     await assert.rejects(exportLiquidityPlanDossier(pool, { ...treasury, companyId: 'comp2' }, plan.id), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
     await assert.rejects(exportLiquidityPlanDossier(pool, { ...treasury, role: 'sales' }, plan.id), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
@@ -78,6 +91,8 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const decisions = await Promise.allSettled([review(controller), review(controller)]);
     assert.equal(decisions.filter(decision => decision.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(decision => decision.status === 'rejected').reason.code, 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
+    assert.equal((await exportLiquidityPlanDossier(pool, controller, plan.id, { reviewAction: '1' })).plan.reviewAction.blocker,
+      'LIQUIDITY_PLAN_ALREADY_REVIEWED');
     const bankSelection = { accountCode: ' c-01 ', baselineOn: '2026-12-17', baselineMinor: '-100' };
     const localAccount = randomUUID();
     const remoteAccount = randomUUID();

@@ -881,6 +881,7 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
   submit.type = "submit";
   form.append(field("sku", "SKU completo", { optional: true, maxLength: 80 }),
     field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("revision", "Número exato da revisão", { optional: true, type: "number", min: 1, max: 2147483647, step: 1 }),
     field("asOf", "Data de corte (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");

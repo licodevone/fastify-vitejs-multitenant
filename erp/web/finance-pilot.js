@@ -52,7 +52,9 @@ export function renderBudgets(container, { data, actor, api, element, field, but
     ["", "Todas"], ["DRAFT", "Em aprovação"], ["APPROVED", "Aprovada"],
   ] }), field("costCenterCode", "Código do centro de custo", { optional: true, maxLength: 32 }),
   field("period", "Competência", { optional: true, type: "month" }),
-  field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+  field("currency", "Moeda", { optional: true, maxLength: 3 }),
+  field("minLimitMinor", "Limite mínimo da dotação em unidades monetárias mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
+  field("maxLimitMinor", "Limite máximo da dotação em unidades monetárias mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const results = element("div");
@@ -1832,6 +1834,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
   async function loadPlans(params = planFilters()) {
     if (submit.disabled) return;
     params.set("includeTotal", "1");
+    params.set("reviewAction", "1");
     const query = `?${params}`;
     const recordedThrough = params.get("recordedThrough");
     if (recordedThrough) {
@@ -1853,16 +1856,19 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const rows = plans.map(plan => {
         const controls = element("div", undefined, "filter");
         const dossier = element("a", "Baixar premissas e parecer em JSON", "secondary");
-        const dossierQuery = recordedThrough ? `?${new URLSearchParams({ recordedThrough })}` : "";
-        dossier.href = `${path}/${encodeURIComponent(plan.id)}/export${dossierQuery}`;
+        const dossierQuery = new URLSearchParams({ reviewAction: "1", ...(recordedThrough ? { recordedThrough } : {}) });
+        dossier.href = `${path}/${encodeURIComponent(plan.id)}/export?${dossierQuery}`;
         const identity = element("details");
         identity.append(element("summary", "Ver UUID do plano"), element("p", plan.id));
         controls.append(dossier, identity);
         if (!recordedThrough && plan.status === "APPROVED") controls.append(button("Ver projeção", () => loadProjection(plan.id)));
-        if (!recordedThrough && actor.role === "controller" && plan.status === "PENDING" && plan.createdBy !== actor.id) {
+        if (plan.reviewAction?.allowed) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label, () => openOperationalForm(
             `${label} plano de liquidez`, `${path}/${encodeURIComponent(plan.id)}/review`, [reason], "", { decision },
           )));
+        } else if (!recordedThrough && plan.status === "PENDING") {
+          controls.append(element("p", plan.reviewAction?.blocker === "LIQUIDITY_PLAN_SEGREGATION"
+            ? "O parecer exige uma pessoa diferente de quem registrou o plano." : "Aguardando parecer da controladoria."));
         }
         return [plan.reference, plan.currency, plan.asOf, plan.through, accountingMoney(plan.openingMinor, plan.currency),
           accountingMoney(plan.minimumMinor, plan.currency), statuses[plan.status], plan.reason, plan.reviewReason ?? "—", controls];
