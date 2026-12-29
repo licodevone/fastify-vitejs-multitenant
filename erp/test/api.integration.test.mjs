@@ -5749,6 +5749,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(groupPosition.accounts.length > 0);
   assert.ok(groupPosition.accounts.every(row => BigInt(row.openingMinor) + BigInt(row.movementMinor) === BigInt(row.closingMinor)));
   assert.deepEqual((await get(`${trialBalanceExport}&balances=1`, groupController)).position, groupPosition);
+  const historicalGroupQuery = '&balances=1&asOf=2000-01-01';
+  const historicalGroupBalance = (await get(`${groupUrl}/${groupId}/trial-balance?period=${date}${historicalGroupQuery}`, groupController)).report;
+  assert.equal(historicalGroupBalance.asOf, '2000-01-01');
+  assert.deepEqual(historicalGroupBalance.totals, []);
+  assert.deepEqual(historicalGroupBalance.position, { accounts: [], totals: [], unmapped: [] });
+  const historicalGroupExport = await get(`${trialBalanceExport}${historicalGroupQuery}`, groupController);
+  const { updatedAt: historicalBalanceTime, ...historicalGroupData } = historicalGroupBalance;
+  const { updatedAt: historicalExportTime, ...historicalExportData } = historicalGroupExport;
+  assert.deepEqual(historicalExportData, { schemaVersion: 1, ...historicalGroupData });
   const eliminationUrl = `${groupUrl}/${groupId}/elimination-preview`;
   const groupLines = await app.inject({ url: `${eliminationUrl}?period=${date}`, headers: { cookie: groupController } });
   assert.equal(groupLines.statusCode, 200, groupLines.payload);
@@ -8640,6 +8649,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(payrollReadinessExport.statusCode, 200, payrollReadinessExport.payload);
   assert.equal(payrollReadinessExport.headers['content-disposition'], 'attachment; filename="pendencias-competencia-folha.json"');
   assert.deepEqual(payrollReadinessExport.json(), payrollReadiness);
+  const historicalPayrollQueuePath = `${payrollReadinessPath}&asOf=2000-01-01`;
+  const historicalPayrollQueue = await get(historicalPayrollQueuePath, payrollOfficer);
+  assert.deepEqual(historicalPayrollQueue.filters, { blocker: 'DRAFT_INPUTS', asOf: '2000-01-01' });
+  assert.equal(historicalPayrollQueue.assignmentBasis, 'CURRENT_ASSIGNMENT');
+  assert.equal(historicalPayrollQueue.total, 0);
+  assert.deepEqual(historicalPayrollQueue.inputs, []);
+  assert.deepEqual(await get(`${historicalPayrollQueuePath}&download=1`, payrollOfficer), historicalPayrollQueue);
   const readinessAgeQuery = '&revisionAge=1&minRevisionDays=0';
   const agedPayrollReadiness = await get(`${payrollReadinessPath}${readinessAgeQuery}`, payrollOfficer);
   assert.equal(agedPayrollReadiness.filters.minRevisionDays, 0);
@@ -12801,12 +12817,4 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(finalizedProjectedReview.reconciliationAudit.latestEvent.action, 'MATCHED');
   const unlinkProjected = await post(controller, `/api/purchases/${projectedReviewPurchaseId}/actions/unreconcile`, {
     paymentId: 'P-PROJETADO', statementEntryId: statementForReview.id,
-    version: linkedProjectedPurchase.payments[0].reconciliation.version ?? 1, reason: 'Desconciliação para nova conferência',
-  });
-  assert.equal(unlinkProjected.statusCode, 200, unlinkProjected.payload);
-  const unlinkedProjectedReview = await get(`${projectedReviewPath}?download=1`, treasury);
-  assert.equal(unlinkedProjectedReview.entry.matched, false);
-  assert.equal(unlinkedProjectedReview.reconciliationAudit.status, 'UNLINKED');
-  assert.equal(unlinkedProjectedReview.reconciliationAudit.latestEvent.action, 'UNMATCHED');
-  assert.deepEqual(unlinkedProjectedReview.review, projectedReviewReport.review);
-});
+    version: linkedProjectedPurchase.payments[0].reconcili

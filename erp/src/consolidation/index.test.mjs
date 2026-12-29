@@ -150,6 +150,22 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     });
     const exportedPosition = await exportConsolidatedTrialBalance(client, reviewer, selection);
     assert.equal(exportedPosition.schemaVersion, 1);
+    const historicalSelection = { ...selection, asOf: '2026-04-02' };
+    const historical = await getConsolidatedTrialBalance(client, reviewer, historicalSelection);
+    assert.deepEqual(historical.basis, { accountMapping: 'CURRENT', periodStatus: 'CURRENT' });
+    assert.equal(historical.asOf, '2026-04-02');
+    assert.equal(getBalance(historical.totals, 'INVENTORY', 'BRL').debitMinor, '45');
+    assert.equal(historical.unmappedBalanceRows, 0);
+    assert.deepEqual(getBalance(historical.position.totals, 'INVENTORY', 'BRL'), {
+      account: 'INVENTORY', currency: 'BRL', previousMinor: '9007199254740991', openingAdjustmentMinor: '45',
+      openingMinor: '9007199254741036', movementMinor: '0', closingMinor: '9007199254741036',
+    });
+    const beforeOpening = await getConsolidatedTrialBalance(client, reviewer, { ...selection, asOf: '2026-04-01' });
+    assert.deepEqual(beforeOpening.totals, []);
+    assert.equal(getBalance(beforeOpening.position.totals, 'INVENTORY', 'BRL').closingMinor, '9007199254740991');
+    assert.deepEqual((await exportConsolidatedTrialBalance(client, reviewer, historicalSelection)).position, historical.position);
+    await assert.rejects(getConsolidatedTrialBalance(null, reviewer, { ...selection, asOf: '2026-02-30' }),
+      { code: 'INVALID_CONSOLIDATION_BALANCE_CUTOFF' });
     assert.deepEqual(exportedPosition.position, positioned.position);
     await assert.rejects(getConsolidatedTrialBalance(client, { ...reviewer, branchId: 'horizonte-mg' }, selection),
       { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });

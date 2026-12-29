@@ -37,9 +37,12 @@ const lookupTables = `JOIN erp_payroll_category category ON category.company_id 
    JOIN erp_hr_assignment assignment ON assignment.id = entry.assignment_id
    JOIN erp_hr_collaborator worker ON worker.id = entry.collaborator_id
    JOIN erp_hr_position job ON job.id = assignment.position_id`;
-const latestRevision = `JOIN LATERAL (
-      SELECT * FROM erp_payroll_revision stored WHERE stored.input_id = entry.id ORDER BY version DESC LIMIT 1
+const latestRevisionAt = cutoff => `JOIN LATERAL (
+      SELECT * FROM erp_payroll_revision stored WHERE stored.input_id = entry.id
+      ${cutoff ? `AND (${cutoff} IS NULL OR stored.acted_at < ${cutoff})` : ''}
+      ORDER BY version DESC LIMIT 1
    ) revision ON true`;
+const latestRevision = latestRevisionAt();
 
 function requireRead(actor) {
   if (!roles.has(actor.role)) fail(403, 'Perfil sem acesso aos registros de folha.', 'PAYROLL_ACCESS_DENIED');
@@ -398,10 +401,13 @@ export async function exportPayrollMonthSummary(db, actor, selection) {
 
 export async function listPayrollReadiness(db, actor, {
   period, blocker, cursor = null, categoryCode, eventFrom, eventTo, revisionAge, minRevisionDays, categorySummary,
-  reviewTargetHours, reviewTiming,
+  reviewTargetHours, reviewTiming, asOf,
 } = {}) {
   requireRead(actor);
   const periodDate = month(period);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte UTC válida para as pendências.', 'INVALID_PAYROLL_READINESS_CUTOFF');
+  }
   if (blocker !== undefined && !blockerCodes.includes(blocker)) {
     fail(400, 'Selecione uma pendência válida da competência.', 'INVALID_PAYROLL_READINESS_BLOCKER');
   }
@@ -425,18 +431,22 @@ export async function listPayrollReadiness(db, actor, {
   const category = categoryCode === undefined ? null : code(categoryCode);
   const start = cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR');
   const { rows: [result] } = await db.query(
-    `WITH pending AS MATERIALIZED (
+    `WITH cutoff AS (
+       SELECT (($15::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+     ), clock AS (
+       SELECT ends_at, coalesce(ends_at - interval '1 microsecond', statement_timestamp()) AS measured_at FROM cutoff
+     ), pending AS MATERIALIZED (
        SELECT entry.id, entry.reference, entry.category_code AS "categoryCode", category.name AS "categoryName",
          revision.event_date, to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", revision.status, revision.version,
-         CASE WHEN $10::boolean THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - revision.acted_at) / 86400))::int END AS "revisionAgeDays",
+         CASE WHEN $10::boolean THEN greatest(0, floor(extract(epoch FROM clock.measured_at - revision.acted_at) / 86400))::int END AS "revisionAgeDays",
          CASE WHEN $13::int IS NOT NULL AND revision.status = 'SUBMITTED' THEN
-           CASE WHEN statement_timestamp() - revision.acted_at > $13::int * interval '1 hour' THEN 'OVER_TARGET'
+           CASE WHEN clock.measured_at - revision.acted_at > $13::int * interval '1 hour' THEN 'OVER_TARGET'
              ELSE 'WITHIN_TARGET' END END AS "reviewTiming",
          array_remove(ARRAY[CASE revision.status
            WHEN 'DRAFT' THEN '${statusBlockers.DRAFT}' WHEN 'SUBMITTED' THEN '${statusBlockers.SUBMITTED}'
            WHEN 'REJECTED' THEN '${statusBlockers.REJECTED}' END,
            CASE WHEN NOT ${validAssignment} THEN '${invalidAssignmentBlocker}' END], NULL) AS blockers
-       FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
+       FROM erp_payroll_input entry ${lookupTables} CROSS JOIN clock ${latestRevisionAt('clock.ends_at')}
        WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
          AND (revision.status <> 'APPROVED' OR NOT ${validAssignment})
      ), selected AS MATERIALIZED (
@@ -466,11 +476,12 @@ export async function listPayrollReadiness(db, actor, {
          CASE WHEN NOT $10 THEN 'revisionAgeDays' END, CASE WHEN $13::int IS NULL THEN 'reviewTiming' END], NULL)
          ORDER BY id) FROM page), '[]') AS rows`,
     [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1, category, eventFrom ?? null, eventTo ?? null,
-      includeAge, minimumDays ?? null, categorySummary === '1', reviewTarget, reviewTiming ?? null],
+      includeAge, minimumDays ?? null, categorySummary === '1', reviewTarget, reviewTiming ?? null, asOf ?? null],
   );
   return { schemaVersion: 1, kind: 'PAYROLL_INTERNAL_READINESS', period, readyForSubmission: false,
+    ...(asOf === undefined ? {} : { assignmentBasis: 'CURRENT_ASSIGNMENT' }),
     filters: { ...(blocker === undefined ? {} : { blocker }), ...(cursor === null ? {} : { cursor }),
-      ...(categoryCode === undefined ? {} : { categoryCode: category }),
+      ...(categoryCode === undefined ? {} : { categoryCode: category }), ...(asOf === undefined ? {} : { asOf }),
       ...(eventFrom === undefined ? {} : { eventFrom }), ...(eventTo === undefined ? {} : { eventTo }),
       ...(categorySummary === undefined ? {} : { categorySummary }),
       ...(reviewTarget === null ? {} : { reviewTargetHours: reviewTarget }), ...(reviewTiming === undefined ? {} : { reviewTiming }),

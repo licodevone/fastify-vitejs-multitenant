@@ -408,4 +408,36 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
     await assert.rejects(previewPayrollMonth(null, officer, { ...targetSelection, reviewTargetHours: invalid }),
       { code: 'INVALID_PAYROLL_REVIEW_TARGET' });
   }
+
+  await t.test('reconstitui a fila de pendências e a espera até o fim do dia UTC', async () => {
+    const historicalCategory = { code: 'CORTE-PILOTO', unit: 'hours', name: 'Corte da revisão interna' };
+    await transaction(db, client => createPayrollCategory(client, officer, historicalCategory));
+    const inputId = randomUUID();
+    await db.query(`INSERT INTO erp_payroll_input
+      (id, company_id, branch_id, period, collaborator_id, assignment_id, category_code, reference, owner_id)
+      VALUES ($1, 'a', 'sp', '2026-04-01', $2, $3, $4, 'CORTE-UTC', 'prep')`, [inputId, worker, assignment, historicalCategory.code]);
+    await db.query(`INSERT INTO erp_payroll_revision
+      (input_id, period, version, event_date, quantity, status, action, acted_by, acted_at, review_reason)
+      VALUES ($1, '2026-04-01', 1, '2026-04-14', 1, 'DRAFT', 'create', 'prep', '2026-04-12T23:59:59.999999Z', NULL),
+             ($1, '2026-04-01', 2, '2026-04-14', 1, 'SUBMITTED', 'submit', 'prep', '2026-04-13T23:59:59.999999Z', NULL),
+             ($1, '2026-04-01', 3, '2026-04-14', 1, 'APPROVED', 'review', 'officer', '2026-04-15T00:00:00Z', 'Parecer')`, [inputId]);
+    const selection = { period, categoryCode: historicalCategory.code, asOf: '2026-04-14', minRevisionDays: '1',
+      reviewTargetHours: '24', reviewTiming: 'WITHIN_TARGET', categorySummary: '1' };
+    const report = await listPayrollReadiness(db, officer, selection);
+    assert.equal(report.filters.asOf, selection.asOf);
+    assert.equal(report.assignmentBasis, 'CURRENT_ASSIGNMENT');
+    assert.equal(report.filteredTotal, 1);
+    assert.deepEqual(report.inputs.map(row => [row.id, row.status, row.version, row.revisionAgeDays, row.reviewTiming]),
+      [[inputId, 'SUBMITTED', 2, 1, 'WITHIN_TARGET']]);
+    assert.equal(report.categorySummary[0].submitted, '1');
+    assert.equal((await getPayrollInput(db, officer, inputId, { asOf: selection.asOf })).version, 2);
+    const next = await listPayrollReadiness(db, officer, { ...selection, cursor: inputId });
+    assert.equal(next.filteredTotal, report.filteredTotal);
+    assert.deepEqual(next.categorySummary, report.categorySummary);
+    assert.deepEqual(next.inputs, []);
+    assert.equal((await listPayrollReadiness(db, officer, { ...selection, asOf: '2026-04-15' })).filteredTotal, 0);
+    assert.equal((await listPayrollReadiness(db, { ...officer, branchId: 'mg' }, selection)).filteredTotal, 0);
+    await assert.rejects(listPayrollReadiness(null, officer, { ...selection, asOf: '2026-02-30' }),
+      { code: 'INVALID_PAYROLL_READINESS_CUTOFF' });
+  });
 });

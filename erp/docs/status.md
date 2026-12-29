@@ -404,6 +404,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Produção. A simulação de capacidade oferece prioridade pelo menor tempo restante da ordem após os apontamentos.
 - Fiscal. O registro de publicações de teste do catálogo tributário combina o intervalo UTC do parecer com o corte histórico.
 
+- Consolidação. O balancete do grupo aplica corte UTC aos movimentos e saldos acumulados, com o mesmo recorte na cobertura e no JSON.
+- Folha. A fila de pendências por competência reconstitui as revisões e mede idade e prazo até a data de corte UTC.
+- Compras. A conferência das notas de compra filtra pela data UTC de liberação manual e mantém os totais por SKU sobre toda a compra.
+- Transporte. O desempenho por transportadora filtra data UTC e tipo sobre a mesma ocorrência do recorte.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

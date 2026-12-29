@@ -690,6 +690,22 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal(withoutEvents.filteredCount, '4');
     assert.ok(withoutEvents.dispatches.every(row => row.occurrenceCount === '0' && row.latestOccurrence === null));
     assert.equal((await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, occurrenceType: 'OTHER' })).filteredCount, '0');
+    const occurrenceDay = { ...range, occurrenceFrom: '2026-01-07', occurrenceTo: '2026-01-07' };
+    const datedEvents = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...occurrenceDay, occurrenceType: 'DAMAGE' });
+    assert.equal(datedEvents.occurrenceFrom, occurrenceDay.occurrenceFrom);
+    assert.equal(datedEvents.occurrenceTo, occurrenceDay.occurrenceTo);
+    assert.deepEqual(datedEvents.dispatches, withEvents.dispatches);
+    assert.deepEqual(datedEvents.statusCounts, detail.statusCounts);
+    assert.equal(datedEvents.filteredCount, '1');
+    assert.deepEqual((await getCarrierPerformanceDispatches(db, receiver, carrier, occurrenceDay)).dispatches, datedEvents.dispatches);
+    for (const occurrenceType of ['DELAY', 'OTHER']) {
+      assert.equal((await getCarrierPerformanceDispatches(db, receiver, carrier, { ...occurrenceDay, occurrenceType })).filteredCount, '0');
+    }
+    const noEventsOnEarlierDay = await getCarrierPerformanceDispatches(db, receiver, carrier,
+      { ...range, occurrenceType: 'NONE', occurrenceTo: '2026-01-05' });
+    assert.equal(noEventsOnEarlierDay.filteredCount, '5');
+    await assert.rejects(getCarrierPerformanceDispatches(null, receiver, carrier, { ...occurrenceDay, occurrenceTo: '2026-01-06' }),
+      { code: 'INVALID_CARRIER_PERFORMANCE_OCCURRENCE_RANGE' });
     assert.equal((await getCarrierPerformanceDispatches(db, external, carrier, { ...range, occurrenceDetail: '1' })).filteredCount, '0');
     await assert.rejects(getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, occurrenceDetail: '0' }),
       { code: 'INVALID_CARRIER_PERFORMANCE_OCCURRENCE_FILTER' });

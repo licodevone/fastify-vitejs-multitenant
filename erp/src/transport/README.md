@@ -82,6 +82,8 @@ Use `minDaysFromPromise` e `maxDaysFromPromise` para selecionar uma faixa inclus
 
 Use `occurrenceDetail=1` para incluir o total de ocorrências e o tipo e horário da última registrada até o corte local. Use `occurrenceType=DELAY|DAMAGE|DELIVERY_ATTEMPT|OTHER` para selecionar despachos com pelo menos uma ocorrência do tipo ou `NONE` para selecionar despachos sem ocorrências. O filtro inclui o detalhamento e se combina com os filtros de prazo antes da paginação. A última ocorrência e a contagem abrangem todos os tipos até o corte, e `statusCounts` abrange todos os despachos do período. O painel e o JSON preservam a seleção. O motivo e a autoria ficam no histórico individual do transporte.
 
+`occurrenceFrom` e `occurrenceTo` aplicam limites inclusivos em UTC à mesma ocorrência que atende ao tipo selecionado. Com `NONE`, a consulta inclui despachos sem ocorrência no intervalo informado. O corte local do relatório delimita quais ocorrências já estavam registradas. A contagem e a última ocorrência exibidas continuam cobrindo todos os eventos visíveis até esse corte.
+
 ## Prazos das cargas
 
 `/api/transport/load-deadlines` lista até 100 cargas da filial ativa com embarques pendentes de entrega. A consulta usa o menor prazo registrado entre os embarques ainda pendentes e indica quantos deles não têm prazo. Cargas canceladas e cargas integralmente entregues ficam fora da fila.

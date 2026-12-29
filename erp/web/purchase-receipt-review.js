@@ -102,7 +102,9 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     field('from', 'Registrados a partir de (UTC)', { type: 'date', optional: true }),
     field('to', 'Registrados até (UTC)', { type: 'date', optional: true }),
     field('reversedFrom', 'Estornados a partir de (UTC)', { type: 'date', optional: true }),
-    field('reversedTo', 'Estornados até (UTC)', { type: 'date', optional: true }), submit);
+    field('reversedTo', 'Estornados até (UTC)', { type: 'date', optional: true }),
+    field('releasedFrom', 'Notas liberadas a partir de (UTC)', { type: 'date', optional: true }),
+    field('releasedTo', 'Notas liberadas até (UTC)', { type: 'date', optional: true }), submit);
   let loading = false;
   async function load() {
     if (!section.open || loading) return;
@@ -111,7 +113,8 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     const data = new FormData(form);
     const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     const documentFiltered = (params.has('dependencyStatus') && params.get('dependencyStatus') !== 'ALL')
-      || ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus', 'invoiceIssue', 'from', 'to', 'reversedFrom', 'reversedTo']
+      || ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus', 'invoiceIssue', 'from', 'to', 'reversedFrom', 'reversedTo',
+        'releasedFrom', 'releasedTo']
         .some(key => params.has(key));
     params.set('amounts', '1');
     params.set('invoiceDependency', '1');

@@ -397,16 +397,16 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
   return details;
 }
 
-function renderPayrollDossier(path, { api, element, field, makeTable, statuses }) {
+function renderPayrollDossier(path, { api, element, field, makeTable, statuses, asOf }) {
   const panel = element('details');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar histórico', 'secondary');
   submit.type = 'submit';
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  const download = element('a', 'Baixar dossiê atual em JSON', 'secondary');
-  download.href = `${path}/export`;
-  form.append(field('asOf', 'Data de corte (UTC)', { type: 'date', optional: true }), submit);
+  const download = element('a', asOf ? 'Baixar dossiê no corte em JSON' : 'Baixar dossiê atual em JSON', 'secondary');
+  download.href = `${path}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ''}`;
+  form.append(field('asOf', 'Data de corte (UTC)', { type: 'date', optional: true, value: asOf ?? '' }), submit);
   panel.append(element('summary', 'Dossiê do movimento'), download, form, output);
   const dateTime = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
 
@@ -654,6 +654,7 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
   submit.type = 'submit';
   filter.append(field('blocker', 'Tipo de pendência', { optional: true,
     choices: [['', 'Todos'], ...Object.entries(labels)] }),
+    field('asOf', 'Situação até (UTC)', { type: 'date', optional: true }),
     field('categoryCode', 'Categoria', { optional: true, choices: [['', 'Todas'], ...categories.map(item => [item.code, item.name])] }),
     field('eventFrom', 'Movimento a partir de', { type: 'date', optional: true }),
     field('eventTo', 'Movimento até', { type: 'date', optional: true }),
@@ -683,7 +684,8 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
         : element('p', 'Nenhum movimento com pendência na competência.');
       const hasReviewTarget = report.filters.reviewTargetHours !== undefined;
       const rows = report.inputs.map(input => {
-        const dossier = renderPayrollDossier(`${base}/inputs/${encodeURIComponent(input.id)}`, { api, element, field, makeTable, statuses });
+        const dossier = renderPayrollDossier(`${base}/inputs/${encodeURIComponent(input.id)}`,
+          { api, element, field, makeTable, statuses, asOf: report.filters.asOf });
         return [input.reference, input.categoryName, input.eventDate, statuses[input.status],
           input.revisionAgeDays, ...(hasReviewTarget ? [reviewTimings[input.reviewTiming] ?? '—'] : []),
           input.blockers.map(code => labels[code]).join(', '), dossier];
@@ -695,6 +697,8 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
         rows.length ? makeTable(['Referência', 'Categoria', 'Data', 'Situação', 'Dias desde a revisão vigente',
           ...(hasReviewTarget ? ['Prazo da revisão'] : []), 'Pendências', 'Dossiê'], rows)
           : element('p', 'Nenhum movimento pendente nesta página.'), download);
+      if (report.filters.asOf) output.prepend(element('p',
+        `Revisões registradas até o fim de ${report.filters.asOf} (UTC). A vigência dos vínculos usa o cadastro atual.`));
       if (cursors.length) output.append(button('Página anterior', () => load(selection, cursors.slice(0, -1))));
       if (report.nextCursor) output.append(button('Próxima página', () => load(selection, [...cursors, report.nextCursor])));
       loaded = true;

@@ -804,7 +804,8 @@ export function renderConsolidation(container, options) {
   search.type = "submit";
   form.append(field("groupId", "Grupo", { choices: data.groups.map(group => [group.id, group.name]) }),
     field("period", "Período", { type: "month", value: initialMonth }),
-    field("balances", "Detalhamento", { optional: true, choices: [["", "Movimentos do mês"], ["1", "Movimentos e saldos acumulados"]] }), search);
+    field("balances", "Detalhamento", { optional: true, choices: [["", "Movimentos do mês"], ["1", "Movimentos e saldos acumulados"]] }),
+    field("asOf", "Lançamentos ocorridos até (UTC)", { optional: true, type: "date" }), search);
   const result = element("section", undefined, "accounting-section");
   result.setAttribute("aria-live", "polite");
   container.replaceChildren(heading, form, result);
@@ -819,6 +820,8 @@ export function renderConsolidation(container, options) {
       const path = `${base}/trial-balance`;
       const query = new URLSearchParams({ period });
       if (selection.get("balances") === "1") query.set("balances", "1");
+      const asOf = selection.get("asOf");
+      if (asOf) query.set("asOf", asOf);
       const { report } = await api(`${path}?${query}`);
       const download = element("a", "Baixar balancete consolidado em JSON", "secondary");
       download.href = `${path}/export?${query}`;
@@ -830,7 +833,9 @@ export function renderConsolidation(container, options) {
         element("p", "Os totais incluem contas mapeadas por moeda. O relatório não aplica câmbio ou eliminações entre empresas."),
         report.totals.length ? makeTable(columns, report.totals.map(row => [row.account, ...amounts(row)]))
           : element("p", "Nenhum movimento mapeado neste período."));
-      result.append(renderConsolidationBranchReview(base, period, options));
+      if (report.asOf) result.prepend(element("p",
+        `Lançamentos ocorridos até o fim de ${report.asOf} (UTC). A situação da competência e as equivalências refletem o cadastro atual.`));
+      result.append(renderConsolidationBranchReview(base, period, options, report.asOf));
       const companyNames = new Map(report.entities.map(entity => [entity.companyId, entity.name]));
       if (report.position) result.append(renderConsolidatedPosition(report.position, companyNames, options));
       if (report.mappingCoverage.length) {
@@ -839,7 +844,7 @@ export function renderConsolidation(container, options) {
             "Créditos fora do total", "Movimento líquido fora do total", "Detalhes"], report.mappingCoverage.map(row => [
             companyNames.get(row.companyId), row.currency, row.mappedRows, row.unmappedRows,
             ...[row.unmappedDebitMinor, row.unmappedCreditMinor, row.unmappedNetMinor].map(value => accountingMoney(value, row.currency)),
-            row.unmappedRows ? renderMappingGaps(base, period, row, options) : "—",
+            row.unmappedRows ? renderMappingGaps(base, period, row, options, report.asOf) : "—",
           ])));
       }
       const periodLabels = { OPEN: "Competência aberta", CLOSED: "Competência fechada", UNREGISTERED: "Competência sem cadastro" };
@@ -851,8 +856,9 @@ export function renderConsolidation(container, options) {
           ])) : element("p", "Nenhum movimento nesta empresa."));
         result.append(section);
       }
-      const reconciliations = renderReconciliations(base, period, options);
-      result.append(renderEliminationPreview(base, period, options, reconciliations.refresh), reconciliations.details);
+      const reconciliations = renderReconciliations(base, period, options, report.asOf);
+      if (!report.asOf) result.append(renderEliminationPreview(base, period, options, reconciliations.refresh));
+      result.append(reconciliations.details);
     } catch (error) { result.textContent = error.message; }
     finally { search.disabled = false; }
   });
@@ -877,14 +883,14 @@ function renderConsolidatedPosition(position, companyNames, { element, makeTable
   return section;
 }
 
-function renderConsolidationBranchReview(base, period, options) {
+function renderConsolidationBranchReview(base, period, options, initialCutoff) {
   const { api, element, field, makeTable } = options;
   const path = `${base}/branch-review`;
   const section = element("details");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar cobertura das filiais", "secondary");
   submit.type = "submit";
-  form.append(field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }), submit);
+  form.append(field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true, value: initialCutoff ?? "" }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const periodLabels = { OPEN: "Aberta", CLOSED: "Fechada", UNREGISTERED: "Sem cadastro" };
@@ -975,7 +981,7 @@ function renderConsolidationBranchIssues(path, scope, { api, element, field, mak
   return details;
 }
 
-function renderMappingGaps(base, period, { companyId, currency }, { api, element, field, makeTable, accountingMoney }) {
+function renderMappingGaps(base, period, { companyId, currency }, { api, element, field, makeTable, accountingMoney }, initialCutoff) {
   const path = `${base}/mapping-gaps`;
   const section = element("details");
   const form = element("form", undefined, "filter");
@@ -983,7 +989,7 @@ function renderMappingGaps(base, period, { companyId, currency }, { api, element
   submit.type = "submit";
   form.append(field("branchId", "Código da filial", { optional: true, maxLength: 120 }),
     field("account", "Trecho do código da conta local", { optional: true, maxLength: 120 }),
-    field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }), submit);
+    field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true, value: initialCutoff ?? "" }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const columns = ["Filial", "Partidas", "Débito", "Crédito", "Movimento líquido"];
@@ -1030,7 +1036,9 @@ function renderMappingGaps(base, period, { companyId, currency }, { api, element
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   }
-  section.addEventListener("toggle", () => { if (section.open && !loaded) void load(); });
+  section.addEventListener("toggle", () => {
+    if (section.open && !loaded) void load(new URLSearchParams(initialCutoff ? { asOf: initialCutoff } : {}));
+  });
   form.addEventListener("submit", event => {
     event.preventDefault();
     const selection = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
@@ -1208,7 +1216,7 @@ function renderReconciliationComparison(path, { api, element, makeTable, account
   return details;
 }
 
-function renderReconciliations(base, period, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
+function renderReconciliations(base, period, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }, initialCutoff) {
   const path = `${base}/reconciliations`;
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -1221,7 +1229,7 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("minAmountMinor", "Valor mínimo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("maxAmountMinor", "Valor máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
-    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date", value: initialCutoff ?? "" }),
     field("minPendingHours", "Horas completas sem parecer", { optional: true, type: "number", min: 0, max: 87600 }),
     field("decidedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
     field("decidedTo", "Parecer até (UTC)", { optional: true, type: "date" }),
@@ -1229,6 +1237,7 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
     field("recordId", "UUID da conciliação", { optional: true, maxLength: 36 }), submit);
   details.append(element("summary", "Conciliações entre empresas"), form, output);
   let query = new URLSearchParams({ period, limit: "50" });
+  if (initialCutoff) query.set("asOf", initialCutoff);
   async function refresh() {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";

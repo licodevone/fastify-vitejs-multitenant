@@ -40,6 +40,8 @@ O painel e as duas rotas aceitam `from` e `to` no formato `AAAA-MM-DD` para reco
 
 `reversedFrom` e `reversedTo` delimitam as datas de estorno dos recebimentos e das notas, também de forma inclusiva em UTC. Podem ser combinados com as datas de registro. Documentos sem evidência da data de estorno ficam fora do histórico filtrado, e os totais por SKU continuam cobrindo toda a compra.
 
+`releasedFrom` e `releasedTo` selecionam as notas pelo dia em UTC em que a Controladoria registrou a liberação manual. Os limites são inclusivos e combináveis com os demais filtros do histórico da nota. Somente notas com data de liberação registrada entram no recorte, inclusive as que foram estornadas depois. O painel e o JSON conservam os recebimentos e os totais integrais dos SKUs selecionados.
+
 Use `sku` com o código exato do item para recortar as quantidades, os recebimentos e as notas. Documentos com várias linhas exibem somente as linhas do SKU consultado e entram uma única vez nas contagens do recorte. O painel e o JSON aplicam o mesmo filtro.
 
 O filtro `invoiceStatus` reduz o histórico de notas a vigentes (`ACTIVE`), bloqueadas (`BLOCKED`) ou estornadas (`REVERSED`). É combinável com `sku` e vale para a consulta e o download. A comparação de quantidades, as contagens por situação e os recebimentos continuam considerando todas as situações do SKU consultado.

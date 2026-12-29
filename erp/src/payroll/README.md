@@ -34,6 +34,8 @@ Na fila de pendências, `reviewTargetHours` aceita uma meta interna de 1 a 87600
 
 A fila também aceita `categoryCode` para o código completo da categoria e `eventFrom` e `eventTo` para o intervalo inclusivo de datas da revisão vigente. Os filtros podem ser combinados com o motivo e são reaplicados em cada página e no download. Os totais gerais continuam abrangendo a competência inteira.
 
+`asOf=AAAA-MM-DD` reconstitui a revisão de cada movimento registrada até o fim do dia UTC. A fila mede a idade da revisão e o cumprimento da meta de espera nessa data e aplica os filtros, totais e paginação ao mesmo retrato. A vigência dos vínculos continua baseada no cadastro atual, identificada por `assignmentBasis: "CURRENT_ASSIGNMENT"`. O painel preserva o corte ao abrir o dossiê individual e baixar a página em JSON.
+
 Use `categorySummary=1` para obter os totais por categoria do recorte filtrado antes da paginação. O painel e o JSON mostram movimentos pendentes distintos, rascunhos, movimentos aguardando revisão, rejeições e vínculos fora da vigência. Um movimento pode contar na sua situação e também na coluna de vínculos fora da vigência. As contagens por categoria são textos decimais e incluem todas as páginas do recorte.
 
 Use `revisionAge=1` para incluir `revisionAgeDays`, a quantidade de períodos completos de 24 horas desde o registro da revisão vigente. `minRevisionDays` aceita um inteiro de zero a 3650, também inclui a idade e filtra o recorte antes da paginação. Uma nova revisão reinicia a contagem. O painel e o JSON mantêm a idade, o recorte e os totais da competência.

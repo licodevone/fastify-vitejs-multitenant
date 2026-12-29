@@ -134,6 +134,38 @@ test('intervalo UTC seleciona somente documentos e preserva os totais integrais 
   }
 });
 
+test('histórico de notas filtra pela liberação manual em UTC sem reduzir os recebimentos ou os totais', () => {
+  const items = [{ sku: 'A', quantity: 1, totalMinor: '75' }];
+  const occurredAt = '2026-11-30T15:00:00Z';
+  const releases = [
+    ['ANTES', 'OPEN', '2026-11-30T23:59:59.999Z'],
+    ['INICIO', 'OPEN', '2026-11-30T21:00:00-03:00'],
+    ['FIM', 'REVERSED', '2026-12-01T23:59:59.999Z'],
+    ['DEPOIS', 'PAID', '2026-12-02T00:00:00Z'],
+    ['AUTOMATICA', 'OPEN', undefined],
+  ];
+  const purchase = { id: randomUUID(), items, receipts: [{ id: 'R-1', items, status: 'RECORDED', occurredAt }],
+    invoices: releases.map(([id, status, releaseAt]) => ({ id, status, items, occurredAt,
+      ...(releaseAt ? { resolution: { occurredAt: releaseAt, reason: 'Conferência', actorId: 'controller' } }
+        : { postedAt: '2026-12-01T15:00:00Z' }) })) };
+  const filters = { amounts: '1', releasedFrom: '2026-12-01', releasedTo: '2026-12-01' };
+  const full = summarizePurchaseReceipts(purchase, { amounts: '1' });
+  const filtered = summarizePurchaseReceipts(purchase, filters);
+  assert.deepEqual(filtered.invoiceReview.invoices.map(row => row.id), ['INICIO', 'FIM']);
+  assert.deepEqual(filtered.invoiceReview.summary, full.invoiceReview.summary);
+  assert.deepEqual(filtered.invoiceReview.items, full.invoiceReview.items);
+  assert.deepEqual(filtered.receipts, full.receipts);
+  assert.deepEqual(filtered.amountReview, full.amountReview);
+  assert.deepEqual(summarizePurchaseReceipts(purchase, { ...filters, invoiceStatus: 'REVERSED' }).invoiceReview.invoices.map(row => row.id),
+    ['FIM']);
+  assert.deepEqual(summarizePurchaseReceipts(purchase, { ...filters, from: '2026-12-01' }).invoiceReview.invoices, []);
+  assert.deepEqual(exportPurchaseReceiptReview(purchase, filters), { schemaVersion: 1, purchaseId: purchase.id, ...filtered });
+  for (const selection of [{ releasedFrom: '2026-02-30' }, { releasedTo: ['2026-12-01'] },
+    { releasedFrom: '2026-12-02', releasedTo: '2026-12-01' }]) {
+    assert.throws(() => summarizePurchaseReceipts(purchase, selection), { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_RELEASE_RANGE' });
+  }
+});
+
 test('conferência de recebimentos e notas preserva quantidades exatas e evidência no escopo da filial', { skip: !testUrl }, async t => {
   const schema = `erp_receipt_review_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: testUrl });

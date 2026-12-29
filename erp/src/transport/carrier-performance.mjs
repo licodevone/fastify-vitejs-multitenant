@@ -110,7 +110,7 @@ function daysFromPromiseBound(value) {
 }
 
 export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
-  from, to, status, cursor, minDaysFromPromise, maxDaysFromPromise, occurrenceDetail, occurrenceType,
+  from, to, status, cursor, minDaysFromPromise, maxDaysFromPromise, occurrenceDetail, occurrenceType, occurrenceFrom, occurrenceTo,
 } = {}) {
   const scope = performanceScope(actor, from, to);
   if (typeof carrierId !== 'string' || !uuid.test(carrierId) || (status !== undefined && !statuses.has(status))
@@ -126,10 +126,17 @@ export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
     || (occurrenceType !== undefined && occurrenceType !== 'NONE' && !isTransportOccurrenceType(occurrenceType))) {
     fail(400, 'Selecione um tipo de ocorrência válido ou use occurrenceDetail=1.', 'INVALID_CARRIER_PERFORMANCE_OCCURRENCE_FILTER');
   }
-  const includeOccurrences = occurrenceDetail === '1' || occurrenceType !== undefined;
+  if ((occurrenceFrom !== undefined && !isBusinessDate(occurrenceFrom)) || (occurrenceTo !== undefined && !isBusinessDate(occurrenceTo))
+    || (occurrenceFrom && occurrenceTo && occurrenceFrom > occurrenceTo)) {
+    fail(400, 'Informe um intervalo válido de ocorrência em UTC.', 'INVALID_CARRIER_PERFORMANCE_OCCURRENCE_RANGE');
+  }
+  const includeOccurrences = occurrenceDetail === '1' || [occurrenceType, occurrenceFrom, occurrenceTo].some(value => value !== undefined);
   const visibleOccurrences = (alias) => `FROM erp_transport_event event
     WHERE event.transport_record_id = ${alias}."transportId"
       AND event.action = 'occurrence' AND event.occurred_at < ${alias}.occurrence_cutoff`;
+  const matchingOccurrences = `${visibleOccurrences('dispatch')}
+      AND ($12::date IS NULL OR event.occurred_at >= ($12::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($13::date IS NULL OR event.occurred_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))`;
   const { rows: [report] } = await db.query(`${performanceCohort}, carrier_dispatches AS (
       SELECT id AS "transportId", sale_id AS "saleId", shipment_id AS "shipmentId",
         dispatched_at AS "dispatchedAt", promised_delivery_on AS "promisedDeliveryOn", delivered_at AS "deliveredAt",
@@ -145,9 +152,11 @@ export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
       WHERE ($6::text IS NULL OR status = $6)
         AND ($9::integer IS NULL OR "daysFromPromise" >= $9)
         AND ($10::integer IS NULL OR "daysFromPromise" <= $10)
-        ${includeOccurrences ? `AND ($11::text IS NULL
-          OR ($11 = 'NONE' AND NOT EXISTS (SELECT 1 ${visibleOccurrences('dispatch')}))
-          OR EXISTS (SELECT 1 ${visibleOccurrences('dispatch')} AND event.occurrence_type = $11))` : ''}
+        ${includeOccurrences ? `AND CASE
+          WHEN $11::text = 'NONE' THEN NOT EXISTS (SELECT 1 ${matchingOccurrences})
+          WHEN $11 IS NULL AND $12 IS NULL AND $13 IS NULL THEN true
+          ELSE EXISTS (SELECT 1 ${matchingOccurrences} AND ($11 IS NULL OR event.occurrence_type = $11))
+        END` : ''}
     ), selected AS (
       SELECT * FROM filtered WHERE ($7::uuid IS NULL OR "transportId" > $7)
       ORDER BY "transportId" LIMIT $8
@@ -164,7 +173,7 @@ export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
       coalesce((SELECT jsonb_object_agg(status, total::text) FROM status_totals), '{}') AS "statusTotals",
       (SELECT count(*)::text FROM filtered) AS "filteredCount"
     FROM bounds`, [...scope, carrierId, status ?? null, cursor ?? null, pageSize + 1, minimum ?? null, maximum ?? null,
-    ...(includeOccurrences ? [occurrenceType ?? null] : [])]);
+    ...(includeOccurrences ? [occurrenceType ?? null, occurrenceFrom ?? null, occurrenceTo ?? null] : [])]);
   validatePerformanceReport(report);
   const dispatches = report.dispatches.slice(0, pageSize);
   return { from: report.from, to: report.to, timeZone: report.timeZone, carrierId: carrierId.toLowerCase(),
@@ -173,6 +182,8 @@ export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
     ...(maximum === undefined ? {} : { maxDaysFromPromise: maximum }),
     ...(includeOccurrences ? { occurrenceDetail: '1' } : {}),
     ...(occurrenceType === undefined ? {} : { occurrenceType }),
+    ...(occurrenceFrom === undefined ? {} : { occurrenceFrom }),
+    ...(occurrenceTo === undefined ? {} : { occurrenceTo }),
     statusCounts: Object.fromEntries([...statuses].map(status => [status, report.statusTotals[status] ?? '0'])),
     filteredCount: report.filteredCount, dispatches,
     nextCursor: report.dispatches.length > pageSize ? dispatches.at(-1).transportId : null };

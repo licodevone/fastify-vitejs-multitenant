@@ -25,6 +25,8 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
   form.append(field('status', 'Situação no corte', { choices: [['', 'Todas'], ...Object.entries(dispatchStatuses)], optional: true }),
     field('occurrenceType', 'Ocorrência até o corte', { choices: [['', 'Todas'], ['NONE', 'Sem ocorrências'],
       ...Object.entries(occurrenceTypes)], optional: true }),
+    field('occurrenceFrom', 'Ocorrência a partir de (UTC)', { type: 'date', optional: true }),
+    field('occurrenceTo', 'Ocorrência até (UTC)', { type: 'date', optional: true }),
     field('minDaysFromPromise', 'Dias em relação ao prazo, mínimo', { type: 'number', step: 1, optional: true }),
     field('maxDaysFromPromise', 'Dias em relação ao prazo, máximo', { type: 'number', step: 1, optional: true }), submit);
   const result = element('div');
@@ -42,7 +44,7 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
         Object.entries(dispatchStatuses).map(([status, label]) => [label, statusCounts[status]])),
       element('p', `${filteredCount} despachos no recorte selecionado.`), dispatches.length
         ? makeTable(['Registro de transporte', 'Venda', 'Expedição', 'Despacho', 'Prazo', 'Entrega até o corte',
-          'Dias em relação ao prazo', 'Situação', 'Ocorrências', 'Última ocorrência'],
+          'Dias em relação ao prazo', 'Situação', 'Ocorrências até o corte', 'Última ocorrência até o corte'],
           dispatches.map(row => [row.transportId, row.saleId, row.shipmentId, activityDate(row.dispatchedAt),
             row.promisedDeliveryOn ?? '—', row.deliveredAt ? activityDate(row.deliveredAt) : '—',
             row.daysFromPromise === null ? '—' : row.daysFromPromise > 0 ? `+${row.daysFromPromise}` : String(row.daysFromPromise),

@@ -22,7 +22,7 @@ function invoiceGroup(invoice) {
   return null;
 }
 
-function summarizePurchaseInvoices(documents, items, { selectedStatus, invoiceId, invoiceIssue, inHistoryRange }) {
+function summarizePurchaseInvoices(documents, items, { selectedStatus, invoiceId, invoiceIssue, inHistoryRange, inReleaseRange }) {
   const summary = { active: 0n, blocked: 0n, reversed: 0n };
   const quantities = new Map();
   const invoices = [];
@@ -40,7 +40,7 @@ function summarizePurchaseInvoices(documents, items, { selectedStatus, invoiceId
       return reviewLine(line, amount);
     });
     if ((selectedStatus === undefined || group === selectedStatus) && (invoiceId === undefined || invoice.id === invoiceId)
-        && inHistoryRange(invoice)) {
+        && inHistoryRange(invoice) && inReleaseRange(invoice.resolution?.occurredAt)) {
       const skus = new Set(lines.map(line => line.sku));
       const issues = reviewIssues(invoice.issues, skus);
       if (invoiceIssue === 'NONE' ? issues.length > 0 : invoiceIssue !== undefined && !issues.some(issue => issue.code === invoiceIssue)) {
@@ -127,7 +127,7 @@ function historyRange(from, to, { kind = 'registro', code = 'INVALID_PURCHASE_RE
 
 export function summarizePurchaseReceipts(purchase, {
   sku, invoiceStatus, invoiceIssue, receiptStatus, receiptId, invoiceId, amounts, from, to, reversedFrom, reversedTo,
-  invoiceDependency, dependencyStatus,
+  releasedFrom, releasedTo, invoiceDependency, dependencyStatus,
 } = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
@@ -159,6 +159,9 @@ export function summarizePurchaseReceipts(purchase, {
   const inRegistrationRange = historyRange(from, to);
   const inReversalRange = historyRange(reversedFrom, reversedTo, {
     kind: 'estorno', code: 'INVALID_PURCHASE_RECEIPT_REVIEW_REVERSAL_RANGE',
+  });
+  const inReleaseRange = historyRange(releasedFrom, releasedTo, {
+    kind: 'liberação da nota', code: 'INVALID_PURCHASE_RECEIPT_REVIEW_RELEASE_RANGE',
   });
   const inHistoryRange = document => inRegistrationRange(document.occurredAt) && inReversalRange(document.reversal?.occurredAt);
   const selectedSku = sku?.trim();
@@ -194,12 +197,13 @@ export function summarizePurchaseReceipts(purchase, {
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
   const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, invoiceIssue, receiptStatus,
-    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to, reversedFrom, reversedTo, invoiceDependency, dependencyStatus })
+    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to, reversedFrom, reversedTo, releasedFrom, releasedTo,
+    invoiceDependency, dependencyStatus })
     .filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     ...(purchase.currency ? { currency: purchase.currency } : {}),
     items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, {
-      selectedStatus: invoiceStatus?.toLowerCase(), invoiceId: selectedInvoiceId, invoiceIssue, inHistoryRange,
+      selectedStatus: invoiceStatus?.toLowerCase(), invoiceId: selectedInvoiceId, invoiceIssue, inHistoryRange, inReleaseRange,
     }),
     ...(dependencyCounts ? { dependencyCounts } : {}),
     ...(amounts === '1' ? { amountReview: summarizeRecordedAmounts(items, purchase.receipts, invoices) } : {}) };

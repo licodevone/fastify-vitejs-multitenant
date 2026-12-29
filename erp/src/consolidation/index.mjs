@@ -57,6 +57,7 @@ WITH allowed AS (
   JOIN erp_ledger_line line ON line.entry_id = ledger.id
   LEFT JOIN erp_consolidation_account_map mapping
     ON mapping.group_id = $4 AND mapping.company_id = members.company_id AND mapping.local_account = line.account
+  WHERE ($7::date IS NULL OR ledger.occurred_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
   GROUP BY members.company_id, ledger.currency, line.account, mapping.group_account
 ), entity_balances AS (
   SELECT company_id, jsonb_agg(
@@ -97,7 +98,7 @@ WITH allowed AS (
   JOIN erp_ledger_line line ON line.entry_id = ledger.id
   LEFT JOIN erp_consolidation_account_map mapping
     ON mapping.group_id = $4 AND mapping.company_id = members.company_id AND mapping.local_account = line.account
-  WHERE $6::boolean
+  WHERE $6::boolean AND ($7::date IS NULL OR ledger.occurred_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
   GROUP BY members.company_id, ledger.currency, line.account, mapping.group_account
 ), position_rows AS (
   SELECT 'entity' AS kind, company_id, currency, account, group_account, previous, adjustment, movement FROM account_position
@@ -130,15 +131,20 @@ SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
 FROM allowed CROSS JOIN entities CROSS JOIN totals CROSS JOIN coverage
 `;
 
-export async function getConsolidatedTrialBalance(db, actor, { groupId, period, balances } = {}) {
+export async function getConsolidatedTrialBalance(db, actor, { groupId, period, balances, asOf } = {}) {
   validateGroupPeriod(actor, groupId, period);
   if (balances !== undefined && balances !== '1') {
     fail(400, 'Use balances=1 para incluir saldos acumulados.', 'INVALID_CONSOLIDATION_BALANCE_FILTER');
   }
-  const { rows: [snapshot] } = await db.query(report, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, balances === '1']);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_CONSOLIDATION_BALANCE_CUTOFF');
+  }
+  const { rows: [snapshot] } = await db.query(report,
+    [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, balances === '1', asOf ?? null]);
   if (!snapshot) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   const { position, ...movement } = snapshot;
-  return { ...movement, period, definitions, ...(position ? { position } : {}) };
+  return { ...movement, period, definitions, ...(position ? { position } : {}),
+    ...(asOf === undefined ? {} : { asOf, basis: { accountMapping: 'CURRENT', periodStatus: 'CURRENT' } }) };
 }
 
 export async function exportConsolidatedTrialBalance(db, actor, selection) {
