@@ -66,7 +66,7 @@ test('a conferência de pagamentos localiza ambos os lados de um vínculo diverg
   const db = { query: async (_sql, parameters) => {
     assert.deepEqual(parameters, [branch.companyId, branch.branchId, purchase.id, [recordedId], ['P-1', 'P-2']]);
     return { rows: [{ id: linkedId, currency: 'BRL', direction: 'DEBIT', amountMinor: '200',
-      purchaseId: purchase.id, paymentId: 'P-1', postedOn: '2026-12-22' }] };
+      purchaseId: purchase.id, paymentId: 'P-1', postedOn: '2026-12-22', accountCode: 'TES-01' }] };
   } };
   const inspect = filters => inspectPurchaseInvoiceBankCoverage(db, actor('controller'), purchase, 'N1', filters);
   const complete = await inspect();
@@ -80,6 +80,14 @@ test('a conferência de pagamentos localiza ambos os lados de um vínculo diverg
   const linked = await inspect({ statementEntryId: linkedId, postedFrom: '2026-12-22', postedTo: '2026-12-22' });
   assert.deepEqual(linked.records, selected.records);
   assert.deepEqual((await inspect({ statementEntryId: linkedId, paymentId: 'P-2' })).records, []);
+  const accountFilters = { statementAccountCode: 'TES-01', statementEntryId: linkedId, limit: '1' };
+  const account = await inspect(accountFilters);
+  assert.deepEqual(account.filters, { ...accountFilters, limit: 1 });
+  assert.deepEqual(account.summary, complete.summary);
+  assert.deepEqual(account.selection, { count: 1, amountMinor: '200' });
+  assert.deepEqual(account.records, [{ ...selected.records[0], statement: { ...selected.records[0].statement, accountCode: 'TES-01' } }]);
+  assert.deepEqual((await inspect({ statementAccountCode: 'TES-02' })).records, []);
+  await assert.rejects(inspect({ statementAccountCode: 'TES-01\n' }), { code: 'INVALID_PURCHASE_INVOICE_BANK_STATEMENT_ACCOUNT' });
   await assert.rejects(inspect({ statementEntryId: '35be0852' }), { code: 'INVALID_PURCHASE_INVOICE_BANK_STATEMENT_ID' });
 });
 

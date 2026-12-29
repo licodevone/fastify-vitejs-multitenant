@@ -533,6 +533,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Planejamento. A fila de propostas de reposição filtra pelo intervalo de datas de registro em UTC.
 - Qualidade. O painel e o JSON totalizam as revisões de especificações por situação antes da paginação, inclusive na data de corte.
 
+- Compras. A conferência bancária da nota filtra pelo código exato da conta do extrato.
+- Fiscal. A trilha de ensaios internos de NF-e filtra pela faixa de horas completas de espera pelo parecer, com suporte ao corte histórico.
+- Dados mestres. A fila de evidências de manifestos filtra pelo intervalo de registro em UTC, separado das datas de corte e de parecer.
+- RH. A consulta de posições combina busca literal por título, equipe e posição superior direta.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

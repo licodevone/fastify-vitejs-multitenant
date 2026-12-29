@@ -22,6 +22,8 @@ O histórico no painel oferece o dossiê individual em `GET /api/hr/collaborator
 
 `GET /api/hr/positions/export` exporta a mesma estrutura como JSON versionado, com `schemaVersion: 1`, `filters.teamId` e `positions`. O arquivo contém somente os campos organizacionais da listagem. O download no painel usa a equipe da última consulta bem-sucedida.
 
+Na consulta de posições, `title` busca um trecho literal do título sem distinção de maiúsculas. `supervisorPositionId` seleciona as posições diretamente subordinadas ao UUID informado. O painel e a exportação combinam os dois filtros com equipe e mantêm o escopo da filial.
+
 O resumo `/api/hr/staffing-summary` informa, por equipe e para toda a filial, quantas posições estão cadastradas, quantas têm atribuição vigente e quantos colaboradores distintos estão atribuídos. O início da atribuição é inclusivo e o fim é exclusivo. Uma posição sem atribuição vigente pode ter atribuições futuras e o cadastro não define capacidade ou vagas. A resposta não expõe nomes nem códigos de colaboradores.
 
 O filtro opcional `teamId` seleciona uma equipe da filial por UUID. O total usa o recorte escolhido e continua contando colaboradores distintos. Uma equipe inexistente ou fora do escopo retorna um recorte vazio.

@@ -581,6 +581,21 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(agedTrail.entries.map(row => [row.id, row.pendingReviewHours]), [[nextDayTestId, '23']]);
     assert.equal(agedTrail.filteredPendingReviewCount, '1');
     assert.equal(agedTrail.filters.minPendingReviewHours, 23);
+    const boundedTiming = { ...timing, maxPendingReviewHours: '23' };
+    assert.deepEqual(await listBranchIncomingNfeInternalTests(db, actor, boundedTiming),
+      { ...agedTrail, filters: { ...agedTrail.filters, maxPendingReviewHours: 23 } });
+    const maximumOnly = await listBranchIncomingNfeInternalTests(db, actor, { asOf: timing.asOf, maxPendingReviewHours: '23' });
+    assert.deepEqual(maximumOnly.entries, agedTrail.entries);
+    assert.equal(maximumOnly.filteredPendingReviewCount, '1');
+    assert.deepEqual(maximumOnly.summary, agedTrail.summary);
+    assert.deepEqual(maximumOnly.reviewSummary, agedTrail.reviewSummary);
+    const outsideMaximum = await listBranchIncomingNfeInternalTests(db, actor, { asOf: timing.asOf, maxPendingReviewHours: '22' });
+    assert.deepEqual(outsideMaximum.entries, []);
+    assert.equal(outsideMaximum.filteredPendingReviewCount, '0');
+    await assert.rejects(listBranchIncomingNfeInternalTests(null, actor, { ...boundedTiming, maxPendingReviewHours: '22' }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_REVIEW_WAIT' });
+    await assert.rejects(listBranchIncomingNfeInternalTests(null, actor, { maxPendingReviewHours: '23\n' }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_REVIEW_WAIT' });
     assert.deepEqual((await listBranchIncomingNfeInternalTests(db, actor, { ...timing, minPendingReviewHours: 24 })).entries, []);
     assert.deepEqual((await listBranchIncomingNfeInternalTests(db, other, timing)).entries, []);
     await assert.rejects(listBranchIncomingNfeInternalTests(null, actor, { minPendingReviewHours: '' }), { code: 'INVALID_NFE_INTERNAL_TEST_REVIEW_WAIT' });

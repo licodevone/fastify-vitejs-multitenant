@@ -605,7 +605,7 @@ function validateManifestRegistryCutoff(asOf) {
 }
 
 export async function listMasterImportManifestEvidence(db, actor, {
-  asOf, cutoffFrom, cutoffTo, reviewedFrom, reviewedTo, status, result, failedCheck, cursor,
+  asOf, cutoffFrom, cutoffTo, createdFrom, createdTo, reviewedFrom, reviewedTo, status, result, failedCheck, cursor,
 } = {}) {
   const keys = scope(actor);
   validateManifestRegistryCutoff(asOf);
@@ -616,6 +616,10 @@ export async function listMasterImportManifestEvidence(db, actor, {
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
     || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido para a data do parecer em UTC.', 'INVALID_MASTER_IMPORT_MANIFEST_REVIEW_WINDOW');
+  }
+  if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
+    || (createdFrom && createdTo && createdFrom > createdTo)) {
+    fail(400, 'Informe um intervalo válido para a data de registro em UTC.', 'INVALID_MASTER_IMPORT_MANIFEST_CREATED_WINDOW');
   }
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação de parecer válida.', 'INVALID_MASTER_IMPORT_MANIFEST_STATUS');
@@ -629,11 +633,14 @@ export async function listMasterImportManifestEvidence(db, actor, {
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as evidências de manifesto.', 'INVALID_MASTER_IMPORT_MANIFEST_CURSOR');
   }
-  const summarized = [asOf, cutoffFrom, cutoffTo, reviewedFrom, reviewedTo, status, result, failedCheck].some(value => value !== undefined);
+  const summarized = [asOf, cutoffFrom, cutoffTo, reviewedFrom, reviewedTo, status, result, failedCheck, createdFrom, createdTo]
+    .some(value => value !== undefined);
   const dateWindows = `AND ($10::text IS NULL OR evidence.report->>'cutoffDate' >= $10)
         AND ($11::text IS NULL OR evidence.report->>'cutoffDate' <= $11)
         AND ($12::date IS NULL OR review.reviewed_at >= ($12::date::timestamp AT TIME ZONE 'UTC'))
-        AND ($13::date IS NULL OR review.reviewed_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))`;
+        AND ($13::date IS NULL OR review.reviewed_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($14::date IS NULL OR evidence.created_at >= ($14::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($15::date IS NULL OR evidence.created_at < (($15::date + 1)::timestamp AT TIME ZONE 'UTC'))`;
   const { rows } = await db.query(`WITH boundary AS (
       SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), anchor AS (
@@ -658,13 +665,14 @@ export async function listMasterImportManifestEvidence(db, actor, {
     )
     SELECT page.*, metadata.* FROM metadata LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
   [...keys, asOf ?? null, status ?? null, cursor ?? null, manifestPageSize + 1, summarized, result ?? null, failedCheck ?? null,
-    cutoffFrom ?? null, cutoffTo ?? null, reviewedFrom ?? null, reviewedTo ?? null]);
+    cutoffFrom ?? null, cutoffTo ?? null, reviewedFrom ?? null, reviewedTo ?? null, createdFrom ?? null, createdTo ?? null]);
   if (!rows[0].cursorFound) fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
   const evidence = rows[0].id ? rows.slice(0, manifestPageSize).map(({ cursorFound, total, manifestResult, ...entry }) =>
     ({ ...entry, ...(result === undefined ? {} : { manifestResult }) })) : [];
   return { schemaVersion: 1, evidence, nextCursor: rows.length > manifestPageSize ? evidence.at(-1).id : null,
     ...(summarized ? { filters: { asOf: asOf ?? null, status: status ?? null,
       ...(cutoffFrom === undefined ? {} : { cutoffFrom }), ...(cutoffTo === undefined ? {} : { cutoffTo }),
+      ...(createdFrom === undefined ? {} : { createdFrom }), ...(createdTo === undefined ? {} : { createdTo }),
       ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
       ...(result === undefined ? {} : { result }),
       ...(failedCheck === undefined ? {} : { failedCheck }) }, total: rows[0].total } : {}) };

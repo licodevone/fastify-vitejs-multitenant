@@ -24,9 +24,9 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     return reply.header('Content-Disposition', 'attachment; filename="dossie-atribuicoes-rh.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/hr/positions', async request => listHrPositions(pool, requireActor(request), { teamId: request.query.teamId }));
+  app.get('/api/hr/positions', async request => listHrPositions(pool, requireActor(request), request.query));
   app.get('/api/hr/positions/export', async (request, reply) => {
-    const report = await exportHrPositions(pool, requireActor(request), { teamId: request.query.teamId });
+    const report = await exportHrPositions(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="posicoes-rh.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

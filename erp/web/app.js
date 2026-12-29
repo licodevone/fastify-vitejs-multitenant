@@ -6617,6 +6617,8 @@ function renderMasterImportManifestEvidence(path) {
   form.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
     field("cutoffFrom", "Corte original a partir de (UTC)", { type: "date", optional: true }),
     field("cutoffTo", "Corte original até (UTC)", { type: "date", optional: true }),
+    field("createdFrom", "Registro a partir de (UTC)", { type: "date", optional: true }),
+    field("createdTo", "Registro até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
     field("reviewedTo", "Parecer até (UTC)", { type: "date", optional: true }),
     field("status", "Parecer", { optional: true, choices: [["", "Todos"], ["PENDING", "Pendente"],
@@ -7630,7 +7632,8 @@ function incomingNfeInternalTestTrail() {
     field("asOf", "Reconstruir até (UTC)", { type: "date", optional: true }),
     field("outcome", "Resultado", { optional: true, choices: [["", "Todos"], ...Object.entries(results)] }),
     field("reviewStatus", "Parecer independente", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }),
-    field("minPendingReviewHours", "Mínimo de horas sem parecer", { optional: true, type: "number", min: 0, max: 87600 }), submit);
+    field("minPendingReviewHours", "Mínimo de horas sem parecer", { optional: true, type: "number", min: 0, max: 87600 }),
+    field("maxPendingReviewHours", "Máximo de horas sem parecer", { optional: true, type: "number", min: 0, max: 87600 }), submit);
   async function load(filters, cursor) {
     if (submit.disabled) return;
     submit.disabled = true;
@@ -7646,7 +7649,7 @@ function incomingNfeInternalTestTrail() {
       if (selection.asOf) output.append(element("p", `Ensaios e pareceres registrados até ${selection.asOf} (UTC).`));
       output.append(element("p", `${reviewSummary.unreviewed} sem parecer, ${reviewSummary.confirmed} confirmado(s) e ${reviewSummary.rejected} rejeitado(s) no período.`));
       const showWait = filteredPendingReviewCount !== undefined;
-      if (showWait) output.append(element("p", `${filteredPendingReviewCount} ensaio(s) sem parecer com pelo menos ${selection.minPendingReviewHours} hora(s) no recorte.`));
+      if (showWait) output.append(element("p", `${filteredPendingReviewCount} ensaio(s) sem parecer no recorte de espera.`));
       output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Parecer", "Data do parecer",
         ...(showWait ? ["Horas completas de espera"] : []), "Revisão da compra", "Registrado em", "Autor", "Evidência"],
         entries.map(row => {
@@ -8199,6 +8202,7 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
     field("issue", "Divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
     field("paymentId", "Identificador exato do pagamento", { optional: true, maxLength: 120 }),
     field("statementEntryId", "UUID do lançamento no extrato", { optional: true, maxLength: 36 }),
+    field("statementAccountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
     field("paymentFrom", "Pagamento registrado a partir de (UTC)", { optional: true, type: "date" }),
     field("paymentTo", "Pagamento registrado até (UTC)", { optional: true, type: "date" }),
     field("postedFrom", "Lançamento no extrato a partir de", { optional: true, type: "date" }),
@@ -8231,9 +8235,12 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
       }
       if (selection) output.append(element("p", `${selection.count} pagamento(s) neste recorte · ${accountingMoney(selection.amountMinor, currency)}`));
       if (records.length) {
-        output.append(makeTable(["Pagamento", "Registro em UTC", "Valor", "Situação", "Extrato no pagamento", "Vínculo no extrato", "Data no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
+        const showAccount = params.has("statementAccountCode");
+        output.append(makeTable(["Pagamento", "Registro em UTC", "Valor", "Situação", "Extrato no pagamento", "Vínculo no extrato",
+          ...(showAccount ? ["Conta do extrato"] : []), "Data no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
           row.paymentId, row.paymentOn ?? "—", accountingMoney(row.amountMinor, currency), statuses[row.status],
           row.statementEntryId ?? "—", row.linkedStatementId ?? "—",
+          ...(showAccount ? [row.statement?.accountCode ?? "—"] : []),
           row.statement?.postedOn ?? "—",
           row.statement ? accountingMoney(row.statement.amountMinor, row.statement.currency) : "—",
           row.issues.map(code => issues[code]).join(", ") || "—",

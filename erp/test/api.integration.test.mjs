@@ -1069,6 +1069,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const filteredManifestJson = await app.inject({ url: `${manifestReviewWindow}&download=1`, headers: { cookie: masterData } });
   assert.equal(filteredManifestJson.headers['content-disposition'], 'attachment; filename="registro-manifestos-legado.json"');
   assert.deepEqual(filteredManifestJson.json(), filteredManifest);
+  const manifestCreatedDay = manifestEvidence.createdAt.slice(0, 10);
+  const manifestCreatedPath = `${manifestReviewWindow}&createdFrom=${manifestCreatedDay}&createdTo=${manifestCreatedDay}`;
+  const createdManifestPage = await get(manifestCreatedPath, controller);
+  assert.deepEqual(createdManifestPage.evidence, filteredManifest.evidence);
+  assert.equal(createdManifestPage.total, '1');
+  assert.deepEqual(await get(`${manifestCreatedPath}&download=1`, controller), createdManifestPage);
   const manifestResultPath = `${manifestReviewWindow}&result=DIVERGENT`;
   const divergentManifest = await get(manifestResultPath, controller);
   assert.equal(divergentManifest.total, '1');
@@ -4807,6 +4813,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(teamPositionsFile.headers['content-disposition'], 'attachment; filename="posicoes-rh.json"');
   assert.equal(teamPositionsFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(teamPositionsFile.json(), { schemaVersion: 1, filters: { teamId }, ...teamPositions });
+  const directPositionFilters = { teamId, supervisorPositionId: supervisor.json().position.id, title: 'OPERA' };
+  const directPositionQuery = new URLSearchParams(directPositionFilters);
+  const directPositions = await get(`${hr}/positions?${directPositionQuery}`, hrReader);
+  assert.deepEqual(directPositions.positions.map(row => row.id), [supervised.json().position.id]);
+  assert.deepEqual(await get(`${hr}/positions/export?${directPositionQuery}`, hrReader),
+    { schemaVersion: 1, filters: directPositionFilters, ...directPositions });
   const hire = await post(hrManager, `${hr}/collaborators`, {
     code: 'PILOTO-01', name: 'Pessoa de Teste', positionId: supervised.json().position.id, startsOn: '2026-12-01',
   });
@@ -6547,6 +6559,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(purchaseStatementPage.records, [matchedBankRow]);
   assert.deepEqual(purchaseStatementPage.summary, purchaseBankCoverage.summary);
   assert.deepEqual(await get(`${purchaseStatementQuery}&download=1`, controller), purchaseStatementPage);
+  const purchaseAccountQuery = `${purchaseStatementQuery}&statementAccountCode=TES-01`;
+  const purchaseAccountPage = await get(purchaseAccountQuery, controller);
+  assert.equal(purchaseAccountPage.records[0].statement.accountCode, 'TES-01');
+  assert.deepEqual(purchaseAccountPage.summary, purchaseBankCoverage.summary);
+  assert.deepEqual(await get(`${purchaseAccountQuery}&download=1`, controller), purchaseAccountPage);
   const paymentDay = new Date(matchedPurchasePayment.occurredAt).toISOString().slice(0, 10);
   const paymentDateQuery = '&' + new URLSearchParams({ paymentFrom: paymentDay, paymentTo: paymentDay, limit: '1' });
   const purchaseBankByPaymentDate = await get(purchaseBankPath + paymentDateQuery, controller);
@@ -12491,8 +12508,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeHistoricalTrail.entries, []);
   assert.deepEqual(nfeHistoricalTrail.reviewSummary, { unreviewed: '0', confirmed: '0', rejected: '0' });
   assert.deepEqual(await get(`${nfeHistoricalTrailPath}&download=1`, controller), nfeHistoricalTrail);
-  const pendingNfeReviewPath = `${fiscalUrl}/internal-test-trail?minPendingReviewHours=0&limit=1`;
+  const pendingNfeReviewPath = `${fiscalUrl}/internal-test-trail?minPendingReviewHours=0&maxPendingReviewHours=87600&limit=1`;
   const pendingNfeReview = await get(pendingNfeReviewPath, accounts);
+  assert.equal(pendingNfeReview.filters.maxPendingReviewHours, 87600);
   assert.equal(pendingNfeReview.filteredPendingReviewCount, '1');
   assert.deepEqual(pendingNfeReview.entries.map(row => [row.id, row.reviewStatus]), [[failedInternalNfe.id, 'UNREVIEWED']]);
   assert.match(pendingNfeReview.entries[0].pendingReviewHours, /^\d+$/);

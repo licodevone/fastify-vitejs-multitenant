@@ -301,6 +301,15 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     assert.deepEqual(await exportHrPositions(db, manager), { schemaVersion: 1, filters: { teamId: null }, ...branch });
     assert.deepEqual(await exportHrPositions(db, reader, { teamId: administration.id.toUpperCase() }),
       { schemaVersion: 1, filters: { teamId: administration.id }, positions: [projectPosition(buyer)] });
+    const directs = { title: ' COMPR ', supervisorPositionId: lead.id.toUpperCase() };
+    assert.deepEqual(await listHrPositions(db, reader, directs), { positions: [projectPosition(buyer)] });
+    assert.deepEqual(await exportHrPositions(db, reader, { ...directs, teamId: administration.id }), {
+      schemaVersion: 1, filters: { teamId: administration.id, title: 'COMPR', supervisorPositionId: lead.id }, positions: [projectPosition(buyer)],
+    });
+    assert.deepEqual(await listHrPositions(db, reader, { ...directs, teamId: operations.id }), { positions: [] });
+    assert.deepEqual(await listHrPositions(db, remote, directs), { positions: [] });
+    assert.deepEqual(await listHrPositions(db, reader, { ...directs, title: '%' }), { positions: [] });
+    await assert.rejects(listHrPositions(null, reader, { supervisorPositionId: 'inválida' }), { code: 'INVALID_HR_POSITION_SUPERVISOR' });
     assert.deepEqual((await exportHrPositions(db, reader, { teamId: remoteTeam.id })).positions, []);
     assert.deepEqual((await exportHrPositions(db, external, { teamId: operations.id })).positions, []);
     await assert.rejects(exportHrPositions(db, reader, { teamId: '' }), { code: 'INVALID_HR_POSITION_TEAM' });

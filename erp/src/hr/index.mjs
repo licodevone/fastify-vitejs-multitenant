@@ -151,23 +151,32 @@ export async function exportHrCollaborator(db, actor, collaboratorId, { asOf: re
   return { schemaVersion: 1, asOf, collaborator: collaboratorRow(record, record.assignments, asOf) };
 }
 
-export async function listHrPositions(db, actor, { teamId } = {}) {
+export async function listHrPositions(db, actor, { teamId, title, supervisorPositionId } = {}) {
   authorize(actor);
   if (teamId !== undefined && (typeof teamId !== 'string' || !uuid.test(teamId))) {
     fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_POSITION_TEAM');
   }
+  if (supervisorPositionId !== undefined && (typeof supervisorPositionId !== 'string'
+    || supervisorPositionId.length !== 36 || !uuid.test(supervisorPositionId))) {
+    fail(400, 'Informe um identificador de posição superior válido.', 'INVALID_HR_POSITION_SUPERVISOR');
+  }
+  const search = title === undefined ? null : label(title, 160, 'o trecho do título da posição');
   const { rows: positions } = await db.query(
     `SELECT id, team_id AS "teamId", title, supervisor_position_id AS "supervisorPositionId"
      FROM erp_hr_position
      WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR team_id = $3)
-     ORDER BY lower(title), id`, [actor.companyId, actor.branchId, teamId ?? null],
+       AND ($4::text IS NULL OR strpos(lower(title), lower($4)) > 0)
+       AND ($5::uuid IS NULL OR supervisor_position_id = $5)
+     ORDER BY lower(title), id`, [actor.companyId, actor.branchId, teamId ?? null, search, supervisorPositionId ?? null],
   );
   return { positions };
 }
 
-export async function exportHrPositions(db, actor, { teamId } = {}) {
-  const registry = await listHrPositions(db, actor, { teamId });
-  return { schemaVersion: 1, filters: { teamId: teamId?.toLowerCase() ?? null }, ...registry };
+export async function exportHrPositions(db, actor, { teamId, title, supervisorPositionId } = {}) {
+  const registry = await listHrPositions(db, actor, { teamId, title, supervisorPositionId });
+  return { schemaVersion: 1, filters: { teamId: teamId?.toLowerCase() ?? null,
+    ...(title === undefined ? {} : { title: title.trim().normalize('NFC') }),
+    ...(supervisorPositionId === undefined ? {} : { supervisorPositionId: supervisorPositionId.toLowerCase() }) }, ...registry };
 }
 
 export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId, asOf: selectedDate, includePlanned, plannedThrough } = {}) {

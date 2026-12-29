@@ -25,7 +25,10 @@ export function renderHr(container, { data, actor, api, element, field, button, 
     const form = element("form", undefined, "filter");
     const submit = element("button", "Consultar posições", "secondary");
     submit.type = "submit";
-    form.append(field("teamId", "Equipe", { choices: [["", "Todas"], ...teamChoices], optional: true }), submit);
+    form.append(field("teamId", "Equipe", { choices: [["", "Todas"], ...teamChoices], optional: true }),
+      field("title", "Trecho do título da posição", { optional: true, maxLength: 160 }),
+      field("supervisorPositionId", "Posição superior direta", { choices: [["", "Todas"], ...positionChoices], optional: true }),
+      submit);
     const status = element("p");
     status.setAttribute("role", "status");
     const output = element("div");
@@ -39,13 +42,16 @@ export function renderHr(container, { data, actor, api, element, field, button, 
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (submit.disabled) return;
-      const teamId = new FormData(form).get("teamId");
-      const query = teamId ? `?${new URLSearchParams({ teamId })}` : "";
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      const teamId = params.get("teamId");
+      const query = params.size ? `?${params}` : "";
       submit.disabled = true;
       status.textContent = "Consultando posições…";
       try {
         const { positions: records } = await api(`${base}/positions${query}`);
-        show(teamId ? teams.filter(team => team.id === teamId) : teams, records, query);
+        const narrowed = params.has("title") || params.has("supervisorPositionId");
+        const matchedTeams = new Set(records.map(position => position.teamId));
+        show(teams.filter(team => (!teamId || team.id === teamId) && (!narrowed || matchedTeams.has(team.id))), records, query);
         status.textContent = `Posições exibidas: ${records.length}.`;
       } catch (error) {
         status.textContent = error.message;

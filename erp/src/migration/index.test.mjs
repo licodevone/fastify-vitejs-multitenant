@@ -142,6 +142,22 @@ test('preserva a evidência de manifesto no corte e exige parecer independente',
   assert.deepEqual((await listMasterImportManifestEvidence(db, reviewer, { ...reviewWindow, cursor: historicalId })).evidence, []);
   assert.equal((await listMasterImportManifestEvidence(db, reviewer, { ...reviewWindow, asOf })).total, '0');
   assert.equal((await listMasterImportManifestEvidence(db, reviewer, { reviewedTo: asOf })).total, '0');
+  const registrationWindow = { createdFrom: asOf, createdTo: asOf };
+  const byRegistration = await listMasterImportManifestEvidence(db, reviewer, registrationWindow);
+  assert.deepEqual(byRegistration.filters, { asOf: null, status: null, ...registrationWindow });
+  assert.equal(byRegistration.total, '1');
+  assert.deepEqual(byRegistration.evidence.map(row => [row.id, row.decision]), [[historicalId, 'approve']]);
+  assert.deepEqual((await listMasterImportManifestEvidence(db, reviewer, { ...registrationWindow, asOf }))
+    .evidence.map(row => [row.id, row.decision]), [[historicalId, null]]);
+  assert.equal((await listMasterImportManifestEvidence(db, reviewer, { createdFrom: '2001-01-02', asOf })).total, '0');
+  const registeredNext = await listMasterImportManifestEvidence(db, reviewer, { ...registrationWindow, cursor: historicalId });
+  assert.equal(registeredNext.total, '1');
+  assert.deepEqual(registeredNext.evidence, []);
+  await assert.rejects(listMasterImportManifestEvidence(db, reviewer, { ...registrationWindow, cursor: evidence.id }),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND' });
+  for (const filters of [{ createdFrom: '2001-01-02', createdTo: asOf }, { createdTo: '2001-02-29' }]) {
+    await assert.rejects(listMasterImportManifestEvidence(null, reviewer, filters), { code: 'INVALID_MASTER_IMPORT_MANIFEST_CREATED_WINDOW' });
+  }
   assert.equal((await listMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' }, reviewWindow)).total, '0');
   await assert.rejects(listMasterImportManifestEvidence(db, reviewer, { ...reviewWindow, cursor: evidence.id }),
     { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND' });

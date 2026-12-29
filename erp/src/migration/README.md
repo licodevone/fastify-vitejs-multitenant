@@ -97,4 +97,6 @@ O filtro `failedCheck` localiza evidências em que uma verificação de prontid�
 
 Use `cutoffFrom` e `cutoffTo` para localizar evidências pela data de corte original da conferência do manifesto. Os limites são inclusivos em UTC e podem ser informados separadamente. Com `asOf`, o intervalo continua filtrando a data original e o parecer reflete a situação histórica. A lista e o JSON aplicam o intervalo ao total e ao cursor.
 
+`createdFrom` e `createdTo` selecionam evidências pela data UTC em que foram registradas. Cada limite é inclusivo e opcional. A lista e o JSON aplicam esse intervalo antes dos totais e do cursor, em conjunto com o corte histórico e os demais filtros.
+
 `reviewedFrom` e `reviewedTo` selecionam as evidências pela data UTC do parecer, com limites inclusivos e independentes. O painel mostra a data do parecer e o JSON registra os filtros aplicados. Em uma consulta histórica, somente pareceres disponíveis até `asOf` podem entrar no recorte. O intervalo de parecer se aplica ao total e ao cursor.

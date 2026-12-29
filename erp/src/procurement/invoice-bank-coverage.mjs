@@ -8,6 +8,7 @@ const coverageIssues = new Set(['STATEMENT_MISSING', 'LINK_MISMATCH', 'PAYMENT_S
   'AMOUNT_MISMATCH', 'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH']);
 const pageSize = 100;
 const minorAmount = /^(0|[1-9][0-9]{0,29})$/;
+const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 
 function paymentBusinessDate(occurredAt) {
   if (typeof occurredAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(occurredAt)
@@ -23,7 +24,8 @@ export function requirePurchaseInvoiceBankReader(actor) {
 }
 
 export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, {
-  status, issue, issueBreakdown, paymentId, statementEntryId, postedFrom, postedTo, paymentFrom, paymentTo, minAmountMinor, maxAmountMinor, limit, cursor,
+  status, issue, issueBreakdown, paymentId, statementEntryId, statementAccountCode, postedFrom, postedTo,
+  paymentFrom, paymentTo, minAmountMinor, maxAmountMinor, limit, cursor,
 } = {}) {
   requirePurchaseInvoiceBankReader(actor);
   if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
@@ -48,6 +50,10 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
     fail(400, 'Informe o UUID do lançamento no extrato.', 'INVALID_PURCHASE_INVOICE_BANK_STATEMENT_ID');
   }
   const selectedStatementId = statementEntryId?.toLowerCase();
+  if (statementAccountCode !== undefined && (typeof statementAccountCode !== 'string'
+    || statementAccountCode !== statementAccountCode.trim() || !accountCodePattern.test(statementAccountCode))) {
+    fail(400, 'Informe um código de conta do extrato válido.', 'INVALID_PURCHASE_INVOICE_BANK_STATEMENT_ACCOUNT');
+  }
   if ((postedFrom !== undefined && !isBusinessDate(postedFrom)) || (postedTo !== undefined && !isBusinessDate(postedTo))
     || (postedFrom && postedTo && postedFrom > postedTo)) {
     fail(400, 'Informe datas de lançamento válidas em ordem no formato AAAA-MM-DD.', 'INVALID_PURCHASE_INVOICE_BANK_POSTED_RANGE');
@@ -79,10 +85,15 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   }
   const referencedIds = payments.map(payment => payment.reconciliation?.bankStatement?.id)
     .filter(value => typeof value === 'string' && value.length === 36 && uuid.test(value));
-  const { rows: statements } = await db.query(`SELECT id, currency, direction, amount_minor::text AS "amountMinor",
-    matched_purchase_id AS "purchaseId", matched_payment_id AS "paymentId", to_char(posted_on, 'YYYY-MM-DD') AS "postedOn"
-    FROM erp_bank_statement_entry WHERE company_id = $1 AND branch_id = $2
-      AND (id = ANY($4::uuid[]) OR (matched_purchase_id = $3 AND matched_payment_id = ANY($5::text[])))`,
+  const withAccount = statementAccountCode !== undefined;
+  const { rows: statements } = await db.query(`SELECT entry.id, entry.currency, entry.direction, entry.amount_minor::text AS "amountMinor",
+    entry.matched_purchase_id AS "purchaseId", entry.matched_payment_id AS "paymentId",
+    to_char(entry.posted_on, 'YYYY-MM-DD') AS "postedOn"${withAccount ? ', account.code AS "accountCode"' : ''}
+    FROM erp_bank_statement_entry entry
+    ${withAccount ? `JOIN erp_bank_statement_account account ON account.company_id = entry.company_id
+      AND account.branch_id = entry.branch_id AND account.id = entry.account_id` : ''}
+    WHERE entry.company_id = $1 AND entry.branch_id = $2
+      AND (entry.id = ANY($4::uuid[]) OR (entry.matched_purchase_id = $3 AND entry.matched_payment_id = ANY($5::text[])))`,
   [actor.companyId, actor.branchId, purchase.id, referencedIds, payments.map(payment => payment.id)]);
   const byId = new Map(statements.map(row => [row.id, row]));
   const byPayment = new Map(statements.filter(row => row.purchaseId === purchase.id).map(row => [row.paymentId, row]));
@@ -115,12 +126,12 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
     return { paymentId: payment.id, paymentStatus: payment.status, amountMinor, paymentOn: paymentBusinessDate(payment.occurredAt), status, issues,
       statementEntryId, linkedStatementId: linked?.id ?? null,
       statement: observed ? { id: observed.id, amountMinor: observed.amountMinor, currency: observed.currency,
-        direction: observed.direction, postedOn: observed.postedOn } : null };
+        direction: observed.direction, postedOn: observed.postedOn, ...(withAccount ? { accountCode: observed.accountCode } : {}) } : null };
   });
   const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
   const filters = Object.fromEntries(Object.entries({ status, issue, issueBreakdown, paymentId: selectedPaymentId, statementEntryId: selectedStatementId,
-    postedFrom, postedTo, paymentFrom, paymentTo,
+    statementAccountCode, postedFrom, postedTo, paymentFrom, paymentTo,
     minAmountMinor, maxAmountMinor, limit: paged ? size : undefined, cursor })
     .filter(([, value]) => value !== undefined));
   if (!Object.keys(filters).length) return report;
@@ -131,6 +142,7 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
     && (selectedStatementId === undefined
       || (typeof record.statementEntryId === 'string' && record.statementEntryId.toLowerCase() === selectedStatementId)
       || record.linkedStatementId === selectedStatementId)
+    && (!withAccount || record.statement?.accountCode === statementAccountCode)
     && (minimum === null || BigInt(record.amountMinor) >= minimum)
     && (maximum === null || BigInt(record.amountMinor) <= maximum)
     && (!hasPaymentRange || (record.paymentOn
