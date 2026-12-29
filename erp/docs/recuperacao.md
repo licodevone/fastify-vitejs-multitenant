@@ -60,7 +60,7 @@ Para verificar a recuperação a partir de armazenamento provisionado para o pil
 pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -ArtifactVolume erp-pitr-piloto -SyntheticProductCount 25000 -ReportPath ./pitr-piloto.json
 ```
 
-O objeto `artifactStorage` do JSON identifica o modo de armazenamento, o driver, o diretório e a retenção. `physicalIndependence` permanece `not-verified`. A equipe de infraestrutura deve confirmar e documentar o domínio de falha e a disponibilidade do armazenamento separado ao simular a perda da origem.
+O objeto `artifactStorage` do JSON identifica o modo de armazenamento, o driver, o diretório e a retenção. Use `retainedVolume` e `directory` para localizar os artefatos preservados. `retainedVolume` tem valor nulo para os ensaios com volume temporário. `files.backup` e `files.wal` mostram a contagem de arquivos regulares (`files`) e a soma dos seus tamanhos lógicos em bytes (`logicalBytes`), medidas no volume somente leitura depois da conferência. Esses valores permitem comparar o tamanho do conjunto entre ensaios. `physicalIndependence` permanece `not-verified`. A equipe de infraestrutura deve confirmar e documentar o domínio de falha e a disponibilidade do armazenamento separado ao simular a perda da origem.
 
 A CI do ERP repete o ensaio com 25.000 produtos sintéticos em um trabalho próprio para mudanças que acionam o workflow. A execução registra a quantidade de migrações, o ponto de restauração, o segmento WAL e os estados conferidos no log. A execução aprovada publica o JSON no artefato `erp-pitr`, com retenção de 30 dias. Qualquer divergência ou ausência do relatório reprova o trabalho de recuperação.
 
@@ -76,7 +76,7 @@ O arquivo é publicado após o sucesso do ensaio. O relatório registra alvo de 
 
 `syntheticScale` registra o volume solicitado e, para origem e recuperação, a contagem de produtos, posições e movimentos por fase, o saldo de estoque e a quantidade de posições inconsistentes.
 
-O log e o JSON registram a duração de cada fase. `sourcePhaseMs` mede a preparação da origem, o backup e as alterações usadas no ensaio. `restorePhaseMs` mede o tempo desde a execução do contêiner de recuperação até a conclusão da conferência do estado restaurado. Inclui a verificação do backup e a inicialização do PostgreSQL.
+O log e o JSON registram a duração de cada fase. `sourcePhaseMs` mede a preparação da origem, o backup e as alterações usadas no ensaio. `restorePhaseMs` mede o tempo desde a execução do contêiner de recuperação até o fim da conferência. Inclui a verificação do backup, a inicialização do PostgreSQL e o inventário dos arquivos quando o relatório JSON é solicitado.
 
 Para verificar um limite no ambiente de teste, acrescente `-MaxRestoreMilliseconds` ao comando do ensaio. O limite, em milissegundos, aparece em `maxRestoreMs` no JSON, com valor nulo quando omitido. Se a fase de recuperação ultrapassar o limite, o comando falha, registra a duração no log e o relatório de sucesso fica indisponível. Esse tempo vale para o ambiente e o volume sintético selecionados.
 

@@ -1222,6 +1222,22 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const datedByAcceptance = await listBranchPilotAcceptances(client, planner,
         { ...conclusionWindow, minimumReacceptanceDays: '0', ...byLastAcceptance });
       assert.deepEqual(datedByAcceptance, { ...datedReacceptance, filters: { ...datedReacceptance.filters, ...byLastAcceptance } });
+      const confirmedAt = reacceptanceQueue.entries[0].confirmedAt;
+      const confirmedDay = confirmedAt.toISOString().slice(0, 10);
+      const confirmationWindow = { confirmedFrom: confirmedDay, confirmedTo: confirmedDay };
+      const confirmedQueue = await listBranchPilotAcceptances(client, planner, { waveId: id, ...confirmationWindow });
+      assert.equal(confirmedQueue.filteredCount, '1');
+      assert.deepEqual(confirmedQueue.filters, { waveId: id, ...confirmationWindow });
+      assert.deepEqual(confirmedQueue.entries.map(row => [row.waveId, row.confirmedAt]), [[id, confirmedAt]]);
+      const allDates = { ...datedByAcceptance.filters, ...confirmationWindow };
+      assert.deepEqual(await listBranchPilotAcceptances(client, planner, allDates), { ...datedByAcceptance, filters: allDates });
+      const previousDay = new Date(confirmedAt.getTime() - 86_400_000).toISOString().slice(0, 10);
+      const missedConfirmation = await listBranchPilotAcceptances(client, planner, { waveId: id, confirmedTo: previousDay });
+      assert.equal(missedConfirmation.filteredCount, '0');
+      assert.deepEqual(missedConfirmation.entries, []);
+      assert.deepEqual((await listBranchPilotAcceptances(client, other, { waveId: id, ...confirmationWindow })).entries, []);
+      await assert.rejects(listBranchPilotAcceptances(client, planner, { confirmedFrom: confirmedDay, confirmedTo: previousDay }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_BRANCH_CONFIRMED_WINDOW' });
       assert.deepEqual((await reacceptanceBranch('1')).entries, []);
       assert.deepEqual((await reacceptanceBranch('0', other)).entries, []);
       await assert.rejects(listBranchPilotAcceptances(client, planner, { minimumReacceptanceDays: '0', minimumPendingDays: '0' }),
@@ -1967,6 +1983,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const confirmed = await page({ status: 'CONFIRMED' });
       assert.equal(confirmed.filteredCount, '1');
       assert.deepEqual(confirmed.attestations.map(row => row.id), [firstReview]);
+      const branchByConfirmation = params => listBranchPilotAcceptances(client, approver, { waveId: id, ...params });
+      assert.equal((await branchByConfirmation({ confirmedFrom: '2026-08-22', confirmedTo: '2026-08-22' })).filteredCount, '0');
+      const confirmedAtMidnight = await branchByConfirmation({ confirmedFrom: '2026-08-23', confirmedTo: '2026-08-23' });
+      assert.equal(confirmedAtMidnight.filteredCount, '1');
+      assert.deepEqual(confirmedAtMidnight.entries.map(row => [row.latestConfirmedId, row.confirmedAt.toISOString()]),
+        [[latestConfirmedId, '2026-08-23T00:00:00.000Z']]);
       assert.equal((await page({ status: 'PENDING' })).filteredCount, '0');
       assert.equal((await page({ reviewedTo: undefined })).filteredCount, '3');
       assert.equal((await page({ reviewedFrom: undefined })).filteredCount, '3');

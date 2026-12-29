@@ -448,6 +448,17 @@ SELECT json_build_object(
 EVIDENCE
 }
 
+artifact_inventory() (
+    set -o pipefail
+    find "$1" -type f -exec stat -c '%s' {} + | awk '
+        /^[0-9]+$/ { files++; bytes += $1; next }
+        { invalid = 1 }
+        END {
+            if (invalid || files < 1 || bytes < 1) exit 1
+            printf "{\"files\":%.0f,\"logicalBytes\":%.0f}", files, bytes
+        }'
+)
+
 if [ "$ERP_PITR_PHASE" = source ]; then
     prepare_source
     query 5443 -c "$state_sql" > "$artifact/source-state"
@@ -478,8 +489,11 @@ compare_states
 if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then
     source_json=$(cat "$artifact/source.json")
     restored_json=$(state_json 5444)
-    printf 'ERP_PITR_REPORT {"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s,"syntheticScale":{"requestedProducts":%s,"source":%s,"restored":%s}}\n' \
-        "$target_lsn" "$archived_wal" "$source_json" "$restored_json" "$fixture_size" "$source_scale" "$restored_scale"
+    backup_inventory=$(artifact_inventory "$backup") || { printf 'Não foi possível inventariar os arquivos de backup.\n' >&2; exit 1; }
+    wal_inventory=$(artifact_inventory "$archive") || { printf 'Não foi possível inventariar os arquivos de WAL.\n' >&2; exit 1; }
+    printf 'ERP_PITR_REPORT {"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s,"syntheticScale":{"requestedProducts":%s,"source":%s,"restored":%s},"files":{"backup":%s,"wal":%s}}\n' \
+        "$target_lsn" "$archived_wal" "$source_json" "$restored_json" "$fixture_size" "$source_scale" "$restored_scale" \
+        "$backup_inventory" "$wal_inventory"
 fi
 '@
 
@@ -553,9 +567,11 @@ if ($ReportPath) {
         artifactStorage = [ordered]@{
             mode = if ($temporaryVolume) { 'temporary-volume' } else { 'preprovisioned-volume' }
             driver = $driver
+            retainedVolume = if ($temporaryVolume) { $null } else { $volume }
             directory = $runId
             retention = if ($temporaryVolume) { 'temporary' } else { 'operator-managed' }
             physicalIndependence = 'not-verified'
+            files = $verified.files
         }
         target = $verified.target
         source = $verified.source

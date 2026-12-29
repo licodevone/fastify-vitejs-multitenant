@@ -579,22 +579,22 @@ export async function readIncomingNfeInternalTestValidityPage(db, actor, { purch
 }
 
 export async function readIncomingNfeInternalTestCoverage(db, actor, {
-  asOf, importedFrom, importedTo, outcome, reviewStatus, cursor, limit,
+  asOf, importedFrom, importedTo, outcome, reviewStatus, reviewedFrom, reviewedTo, cursor, limit,
 } = {}) {
   requireRole(actor);
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
-  }
+  validateInternalTestReviewSelection({ reviewedFrom, reviewedTo, asOf });
   if ((importedFrom !== undefined && !isBusinessDate(importedFrom)) || (importedTo !== undefined && !isBusinessDate(importedTo))
     || (importedFrom && importedTo && importedFrom > importedTo)) {
     fail(400, 'Informe um intervalo válido de importação em UTC.', 'INVALID_NFE_INTERNAL_TEST_COVERAGE_IMPORT_RANGE');
   }
   const byImportDate = importedFrom !== undefined || importedTo !== undefined;
+  const byReviewDate = reviewedFrom !== undefined || reviewedTo !== undefined;
+  const reviewFilter = reviewStatus ?? (byReviewDate ? 'ALL' : undefined);
   if (reviewStatus !== undefined && !['ALL', 'NO_TEST', 'UNREVIEWED', 'CONFIRMED', 'REJECTED'].includes(reviewStatus)) {
     fail(400, 'Selecione um status de parecer válido.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
   }
   const reviewSelection = reviewStatus !== undefined && reviewStatus !== 'ALL';
-  const showDetail = outcome !== undefined || reviewSelection;
+  const showDetail = outcome !== undefined || reviewSelection || byReviewDate;
   if ((outcome !== undefined && !['NO_TEST', 'PASSED', 'FAILED'].includes(outcome))
     || (!showDetail && (cursor !== undefined || limit !== undefined))) {
     fail(400, 'Selecione um resultado ou parecer para consultar as pré-entradas.', 'INVALID_NFE_INTERNAL_TEST_COVERAGE_OUTCOME');
@@ -626,9 +626,11 @@ export async function readIncomingNfeInternalTestCoverage(db, actor, {
         AND ($8::date IS NULL OR document.imported_at >= ($8::date::timestamp AT TIME ZONE 'UTC'))
         AND ($9::date IS NULL OR document.imported_at < (($9::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), selected AS (
-      SELECT * FROM coverage WHERE ($4::text IS NOT NULL OR $7::text <> 'ALL')
+      SELECT * FROM coverage WHERE ($4::text IS NOT NULL OR $7::text <> 'ALL' OR $11::date IS NOT NULL OR $12::date IS NOT NULL)
         AND ($4::text IS NULL OR outcome = $4)
         AND ($7::text IS NULL OR $7 = 'ALL' OR "reviewStatus" = $7)
+        AND ($11::date IS NULL OR "reviewedAt" >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($12::date IS NULL OR "reviewedAt" < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), anchor AS (
       SELECT "importedAt", "documentId" FROM selected WHERE "documentId" = $5::uuid
     ), page AS (
@@ -647,21 +649,22 @@ export async function readIncomingNfeInternalTestCoverage(db, actor, {
       CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM selected) END AS "filteredCount",
       ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       (SELECT coalesce(jsonb_agg(page ORDER BY "importedAt" DESC, "documentId" DESC), '[]'::jsonb) FROM page) AS entries
-    FROM coverage`, [actor.companyId, actor.branchId, asOf ?? null, outcome ?? null, cursor ?? null, size + 1, reviewStatus ?? null,
-    importedFrom ?? null, importedTo ?? null, byImportDate && showDetail]);
+    FROM coverage`, [actor.companyId, actor.branchId, asOf ?? null, outcome ?? null, cursor ?? null, size + 1, reviewFilter ?? null,
+    importedFrom ?? null, importedTo ?? null, (byImportDate || byReviewDate) && showDetail, reviewedFrom ?? null, reviewedTo ?? null]);
   const { cursorFound, entries, reviewSummary, filteredCount, ...counts } = row;
   if (!cursorFound) fail(404, 'A pré-entrada do cursor não pertence a este recorte.', 'NFE_INTERNAL_TEST_COVERAGE_CURSOR_NOT_FOUND');
   const page = entries.slice(0, size).map(({ reviewStatus: status, reviewedAt, ...entry }) => ({
     ...entry, importedAt: new Date(entry.importedAt),
     recordedAt: entry.recordedAt === null ? null : new Date(entry.recordedAt),
-    ...(reviewStatus === undefined ? {} : { reviewStatus: status, reviewedAt: reviewedAt === null ? null : new Date(reviewedAt) }),
+    ...(reviewFilter === undefined ? {} : { reviewStatus: status, reviewedAt: reviewedAt === null ? null : new Date(reviewedAt) }),
   }));
   return {
     schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, asOf: asOf ?? null,
     basis: 'LATEST_RECORDED_INTERNAL_TEST', verification: 'unverified', ...counts,
     ...(byImportDate ? { importedFrom: importedFrom ?? null, importedTo: importedTo ?? null } : {}),
-    ...(reviewStatus === undefined ? {} : { reviewStatus, reviewSummary }),
-    ...(showDetail ? { detail: { outcome: outcome ?? null, ...(byImportDate ? { filteredCount } : {}), entries: page,
+    ...(reviewFilter === undefined ? {} : { reviewStatus: reviewFilter, reviewSummary }),
+    ...(byReviewDate ? { reviewedFrom: reviewedFrom ?? null, reviewedTo: reviewedTo ?? null } : {}),
+    ...(showDetail ? { detail: { outcome: outcome ?? null, ...(byImportDate || byReviewDate ? { filteredCount } : {}), entries: page,
       nextCursor: entries.length > size ? page.at(-1).documentId : null } } : {}),
   };
 }

@@ -8378,6 +8378,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedAttestation.statusCode, 200, reviewedAttestation.payload);
   const reviewedDay = reviewedAttestation.json().attestation.reviewedAt.slice(0, 10);
+  const confirmationQuery = `?waveId=${wave.json().wave.id}&confirmedFrom=${reviewedDay}&confirmedTo=${reviewedDay}`;
+  const confirmedAcceptanceQueue = await get(`${branchAcceptancesPath}${confirmationQuery}`, rolloutPlanner);
+  assert.equal(confirmedAcceptanceQueue.filteredCount, '1');
+  assert.equal(confirmedAcceptanceQueue.entries[0].confirmedAt, reviewedAttestation.json().attestation.reviewedAt);
+  assert.deepEqual(await get(`${branchAcceptancesPath}/export${confirmationQuery}`, rolloutApprover), confirmedAcceptanceQueue);
   const attestationReviewDates = { reviewedFrom: reviewedDay, reviewedTo: reviewedDay };
   const reviewedAttestationQuery = new URLSearchParams(attestationReviewDates);
   const reviewedAttestationPage = await get(`${attestationPath}?${reviewedAttestationQuery}`, rolloutApprover);
@@ -11216,6 +11221,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(scopedExchange.records.map(row => row.id), [capturedExchange.json().record.id]);
   assert.deepEqual(scopedExchange.summary, [{ status: 'APPROVED', ready: true, count: '1' }]);
   const exchangeReviewDay = scopedExchange.records[0].reviewedAt.slice(0, 10);
+  const historicalExchangeComparison = await get(`${detailedExchangePath}&asOf=${exchangeReviewDay}`, localAccountingManager);
+  assert.deepEqual(historicalExchangeComparison, { ...detailedExchange, reviewStatus: 'APPROVED', canApprove: false,
+    asOf: exchangeReviewDay, sourceBasis: 'CURRENT' });
+  assert.deepEqual(await get(`${detailedExchangePath}&asOf=${exchangeReviewDay}&download=1`, localAccountingManager), historicalExchangeComparison);
   const exchangeDossierQuery = `?asOf=${exchangeReviewDay}`;
   const historicalExchangeDossier = await get(savedEvidencePath + exchangeDossierQuery, controller);
   assert.deepEqual(historicalExchangeDossier.record, { ...reviewedExchange.json().record, asOf: exchangeReviewDay });
@@ -12082,6 +12091,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeReviewTrail.entries.map(row => [row.id, row.reviewStatus]), [[passedInternalNfe.id, 'REJECTED']]);
   assert.ok(nfeReviewTrail.entries[0].reviewedAt);
   const nfeReviewDay = nfeReviewTrail.entries[0].reviewedAt.slice(0, 10);
+  const datedNfeCoveragePath = `${internalNfeCoveragePath}?reviewedFrom=${nfeReviewDay}&reviewedTo=${nfeReviewDay}`;
+  const datedNfeCoverage = await get(datedNfeCoveragePath, accounts);
+  assert.equal(datedNfeCoverage.detail.filteredCount, '1');
+  assert.deepEqual(datedNfeCoverage.detail.entries.map(row => [row.documentId, row.reviewStatus]), [[incoming.id, 'REJECTED']]);
+  assert.deepEqual(await get(`${datedNfeCoveragePath}&download=1`, controller), datedNfeCoverage);
   const nfeReviewWindowPath = `${nfeReviewTrailPath}&reviewedFrom=${nfeReviewDay}&reviewedTo=${nfeReviewDay}`;
   const nfeReviewWindow = await get(nfeReviewWindowPath, accounts);
   assert.deepEqual(nfeReviewWindow.entries, nfeReviewTrail.entries);

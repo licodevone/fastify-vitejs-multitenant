@@ -44,6 +44,8 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
     field('concludedTo', 'Conclusão até (UTC)', { type: 'date', optional: true }),
     field('acceptedFrom', 'Último aceite a partir de (UTC)', { type: 'date', optional: true }),
     field('acceptedTo', 'Último aceite até (UTC)', { type: 'date', optional: true }),
+    field('confirmedFrom', 'Última conferência confirmada a partir de (UTC)', { type: 'date', optional: true }),
+    field('confirmedTo', 'Última conferência confirmada até (UTC)', { type: 'date', optional: true }),
     field('acceptanceStatus', 'Situação atual do aceite', { optional: true, choices: [['', 'Todas'], ...acceptanceChoices] }),
     field('blocker', 'Impedimento atual do aceite', { optional: true, choices: [['', 'Todos'], ...Object.entries(acceptanceBlockers)] }),
     field('minimumPendingDays', 'Dias completos após a conclusão sem primeiro aceite',
@@ -68,6 +70,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
         const hasConclusionFilter = report.filters.concludedFrom !== undefined || report.filters.concludedTo !== undefined;
         const showConclusion = showPendingAge || hasConclusionFilter;
         const showReacceptanceAge = report.filters.minimumReacceptanceDays !== undefined;
+        const showConfirmation = showReacceptanceAge || report.filters.confirmedFrom !== undefined || report.filters.confirmedTo !== undefined;
         const counts = Object.entries(report.pageSummary).filter(([, count]) => count > 0);
         output.append(makeTable(['Situação do aceite nesta página', 'Ondas'], counts.map(([status, count]) => [labels[status], count])));
         const blockers = Object.entries(report.pageBlockers).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
@@ -77,14 +80,16 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
         output.append(makeTable(['Onda', 'Criação', 'Situação da onda', 'Aceite interno', 'Último parecer',
           ...(showConclusion ? [hasConclusionFilter ? 'Conclusão (UTC)' : 'Conclusão'] : []),
           ...(showPendingAge ? ['Dias sem aceite'] : []),
-          ...(showReacceptanceAge ? ['Confirmação', 'Dias sem novo aceite'] : []), 'Impedimentos', 'Prontidão em JSON'], report.entries.map(row => {
+          ...(showConfirmation ? ['Confirmação (UTC)'] : []),
+          ...(showReacceptanceAge ? ['Dias sem novo aceite'] : []), 'Impedimentos', 'Prontidão em JSON'], report.entries.map(row => {
             const link = element('a', 'Baixar prontidão');
             link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/pilot-acceptance-readiness?detail=1&download=1`;
             link.setAttribute('aria-label', `Baixar prontidão de ${row.waveName} em JSON`);
             return [row.waveName, activityDate(row.createdAt), waveStatuses[row.waveStatus], labels[row.status], row.acceptedAt ? activityDate(row.acceptedAt) : '—',
               ...(showConclusion ? [hasConclusionFilter ? row.concludedAt.replace('T', ' ').slice(0, 16) : activityDate(row.concludedAt)] : []),
               ...(showPendingAge ? [row.pendingDays] : []),
-              ...(showReacceptanceAge ? [activityDate(row.confirmedAt), row.reacceptanceDays] : []),
+              ...(showConfirmation ? [row.confirmedAt.replace('T', ' ').slice(0, 16)] : []),
+              ...(showReacceptanceAge ? [row.reacceptanceDays] : []),
               row.blockers.map(code => acceptanceBlockers[code] ?? code).join(' · ') || '—', link];
           })));
       }

@@ -322,6 +322,16 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
         const historicalDossier = await getCrossBorderEvidence(client, reviewer, draft.id, { asOf: historicalSelection.asOf });
         assert.deepEqual([historicalDossier.status, historicalDossier.reviewReason, historicalDossier.asOf], ['DRAFT', null, '2000-01-02']);
         assert.deepEqual(historicalDossier.snapshot, draft.snapshot);
+        const historicalComparison = await compareCrossBorderEvidence(client, reviewer, draft.id, { asOf: '2000-01-02', details: true });
+        assert.equal(historicalComparison.reviewStatus, 'DRAFT');
+        assert.equal(historicalComparison.asOf, '2000-01-02');
+        assert.equal(historicalComparison.sourceBasis, 'CURRENT');
+        assert.equal(historicalComparison.canApprove, false);
+        assert.equal((await compareCrossBorderEvidence(client, reviewer, draft.id, { asOf: '2000-01-03' })).reviewStatus, 'APPROVED');
+        await assert.rejects(compareCrossBorderEvidence(client, reviewer, draft.id, { asOf: '1999-12-31' }),
+          { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
+        await assert.rejects(compareCrossBorderEvidence(client, { ...reviewer, branchId: 'other' }, draft.id, { asOf: '2000-01-02' }),
+          { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
         await assert.rejects(exportCrossBorderEvidence(client, reviewer, draft.id, { asOf: '2000-01-02' }),
           { code: 'CROSS_BORDER_EVIDENCE_NOT_REVIEWED' });
         await assert.rejects(getCrossBorderEvidence(client, reviewer, draft.id, { asOf: '1999-12-31' }),
@@ -349,6 +359,8 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       });
       assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, historicalSelection)).records, []);
       await assert.rejects(listCrossBorderEvidence(null, reviewer, { asOf: '2000-02-30' }),
+        { code: 'INVALID_CROSS_BORDER_EVIDENCE_AS_OF' });
+      await assert.rejects(compareCrossBorderEvidence(null, reviewer, fixtures[0].id, { asOf: '2000-02-30' }),
         { code: 'INVALID_CROSS_BORDER_EVIDENCE_AS_OF' });
     });
   });

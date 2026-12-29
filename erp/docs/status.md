@@ -438,6 +438,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. A comparação de ensaios de corte e retorno preserva a data UTC da consulta no painel, na API e no JSON.
 - Operação técnica. O ensaio de recuperação aceita um volume Docker pré-provisionado e registra a retenção dos artefatos e a situação da verificação de independência física.
 
+- Fiscal. A cobertura de pré-entradas filtra pela data UTC do parecer do último ensaio e mantém os totais gerais do recorte de importação.
+- Localização. A comparação Brasil–Portugal reconstitui o parecer na data de corte e identifica a origem vigente avaliada.
+- Implantação. A fila de aceites filtra pela última conferência confirmada em um intervalo UTC antes da paginação.
+- Operação técnica. O JSON do ensaio PITR identifica o volume retido e mede os arquivos e bytes do backup e do WAL.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

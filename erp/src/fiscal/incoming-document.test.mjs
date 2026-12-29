@@ -580,6 +580,17 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(afterReview.reviewSummary, { noTest: '0', unreviewed: '0', confirmed: '1', rejected: '0' });
     assert.deepEqual(afterReview.detail.entries.map(entry => [entry.documentId, entry.reviewStatus, entry.reviewedAt.toISOString()]),
       [[declared.id, 'CONFIRMED', '2001-01-02T00:00:00.000Z']]);
+    const reviewWindow = { reviewedFrom: '2001-01-02', reviewedTo: '2001-01-02', limit: 1 };
+    const datedCoverage = await readIncomingNfeInternalTestCoverage(db, actor, { ...reviewWindow, asOf: '2001-01-02' });
+    assert.deepEqual(datedCoverage.detail, { ...afterReview.detail, outcome: null, filteredCount: '1' });
+    assert.deepEqual(datedCoverage.reviewSummary, afterReview.reviewSummary);
+    assert.equal(datedCoverage.reviewedFrom, reviewWindow.reviewedFrom);
+    assert.equal(datedCoverage.reviewedTo, reviewWindow.reviewedTo);
+    const beforeDatedCoverage = await readIncomingNfeInternalTestCoverage(db, actor, { ...reviewWindow, asOf: '2001-01-01' });
+    assert.equal(beforeDatedCoverage.detail.filteredCount, '0');
+    assert.deepEqual(beforeDatedCoverage.reviewSummary, beforeReview.reviewSummary);
+    await assert.rejects(readIncomingNfeInternalTestCoverage(db, actor, { ...reviewWindow, asOf: '2001-01-03', cursor: declared.id }),
+      { code: 'NFE_INTERNAL_TEST_COVERAGE_CURSOR_NOT_FOUND' });
     const importedCohort = { asOf: '2001-01-02', importedFrom: '2001-01-01', importedTo: '2001-01-01',
       reviewStatus: 'CONFIRMED', outcome: 'PASSED', limit: 1 };
     const importedCoverage = await readIncomingNfeInternalTestCoverage(db, actor, importedCohort);

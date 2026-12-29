@@ -7431,7 +7431,9 @@ function incomingNfeInternalTestCoverage() {
     field("importedTo", "Importadas até (UTC)", { type: "date", optional: true }),
     field("outcome", "Detalhar pré-entradas por resultado", { optional: true,
       choices: [["", "Todos"], ...Object.entries(outcomes)] }),
-    field("reviewStatus", "Parecer do último ensaio", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }), submit);
+    field("reviewStatus", "Parecer do último ensaio", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }),
+    field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
+    field("reviewedTo", "Parecer até (UTC)", { type: "date", optional: true }), submit);
   let request = 0;
   const load = async (filters = [...new FormData(form)].filter(([, value]) => value), cursor) => {
     const serial = ++request;

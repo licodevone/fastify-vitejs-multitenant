@@ -1004,6 +1004,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   const evidenceRow = (record, asOf) => {
     const controls = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(record.id)}`;
+    const comparisonQuery = new URLSearchParams({ details: '1', ...(asOf ? { asOf } : {}) });
     const comparison = element('details');
     const comparisonOutput = element('div');
     comparisonOutput.setAttribute('aria-live', 'polite');
@@ -1022,8 +1023,9 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       loadingComparison = true;
       comparisonOutput.textContent = 'Comparando a evidência com os dados atuais…';
       try {
-        const { comparisonStatus, changedSections, currentIssues, detail } = await api(`${path}/comparison?details=1`);
+        const { comparisonStatus, changedSections, currentIssues, detail } = await api(`${path}/comparison?${comparisonQuery}`);
         comparisonOutput.replaceChildren(element('p', resultLabels[comparisonStatus]));
+        if (asOf) comparisonOutput.append(element('p', `Situação da evidência até ${asOf} (UTC). Dados de origem vigentes na consulta.`));
         if (changedSections.length) comparisonOutput.append(element('p', `Áreas alteradas · ${changedSections.map(code => changedLabels[code]).join(', ')}`));
         if (currentIssues.length) {
           const issues = element('ul');
@@ -1042,7 +1044,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
           comparisonOutput.append(changes);
         }
         const download = element('a', 'Baixar comparação em JSON', 'secondary');
-        download.href = `${path}/comparison?details=1&download=1`;
+        download.href = `${path}/comparison?${comparisonQuery}&download=1`;
         comparisonOutput.append(download);
       } catch (error) { comparisonOutput.textContent = error.message; }
       finally { loadingComparison = false; }

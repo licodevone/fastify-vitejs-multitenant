@@ -253,11 +253,12 @@ function comparisonDetail(snapshot, current) {
     removedIssues: [...capturedIssues].filter(code => !currentIssues.has(code)) };
 }
 
-export async function compareCrossBorderEvidence(db, actor, id, { details = false } = {}) {
+export async function compareCrossBorderEvidence(db, actor, id, { details = false, asOf } = {}) {
   const keys = [...scope(actor), recordId(id)];
-  const record = await getScopedRecord(db, keys);
+  validateEvidenceCutoff(asOf);
+  const record = await getScopedRecord(db, keys, asOf);
   const report = { schemaVersion: 1, evidenceId: record.id, reviewStatus: record.status,
-    capturedReady: record.snapshot.ready };
+    capturedReady: record.snapshot.ready, ...(asOf === undefined ? {} : { asOf, sourceBasis: 'CURRENT' }) };
   let comparison;
   try {
     comparison = await compareSnapshot(db, actor, keys, record.snapshot);
@@ -273,7 +274,7 @@ export async function compareCrossBorderEvidence(db, actor, id, { details = fals
   if (endpointsChanged) changedSections.push('ENDPOINTS');
   if (checksChanged) changedSections.push('CHECKS');
   return { ...report, comparisonStatus: unchanged ? 'MATCHED' : 'CHANGED', currentReady, currentIssues, changedSections,
-    canApprove: unchanged && record.snapshot.ready && record.status === 'DRAFT'
+    canApprove: asOf === undefined && unchanged && record.snapshot.ready && record.status === 'DRAFT'
       && actor.role === 'accounting_manager' && actor.id !== record.createdBy,
     ...(details ? { detail: comparisonDetail(record.snapshot, current) } : {}) };
 }
