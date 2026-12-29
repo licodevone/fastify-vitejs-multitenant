@@ -5309,6 +5309,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const costCenterId = newCenter.json().center.id;
   const limit = await post(budgetManager, '/api/budget/allocations', { costCenterId, period: date, amountMinor: 2000 });
   assert.equal(limit.statusCode, 201, limit.payload);
+  const budgetApprovalQuery = '?costCenterCode=IMP&approvalAction=1';
+  const budgetApprovalOptions = await get(`/api/budget/registry${budgetApprovalQuery}`, budgetApprover);
+  assert.deepEqual(budgetApprovalOptions.budgets[0].approvalAction, { allowed: true, blocker: null });
+  assert.equal((await get(`/api/budget/registry${budgetApprovalQuery}`, requester)).budgets[0].approvalAction.blocker, 'BUDGET_ACCESS_DENIED');
+  assert.deepEqual(await get(`/api/budget/registry/export${budgetApprovalQuery}`, budgetApprover),
+    { schemaVersion: 1, filters: { costCenterCode: 'IMP', approvalAction: '1' }, ...budgetApprovalOptions });
   const approvedBudget = await post(budgetApprover, `/api/budget/allocations/${limit.json().budget.id}/actions/approve`, { reason: 'Limite aprovado' });
   assert.equal(approvedBudget.statusCode, 200, approvedBudget.payload);
   const budgetInput = { supplier: 'Fornecedor de teste do orçamento', budget: { costCenterId, period: date },
@@ -5660,6 +5666,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const disposalDraft = await post(assetManager, disposalPath, { lossAccount: '6.46', reason: 'Baixa do ativo sem receita no piloto' });
   assert.equal(disposalDraft.statusCode, 201, disposalDraft.payload);
   assert.equal(disposalDraft.json().posting.carryingMinor, '7000');
+  const disposalActionsPath = `${disposalPath}?reviewActions=1`;
+  const pendingDisposalActions = await get(disposalActionsPath, localAccountingManager);
+  assert.deepEqual(pendingDisposalActions.postings[0].reviewActions,
+    { approve: { allowed: true, blocker: null }, reject: { allowed: true, blocker: null } });
+  assert.equal((await get(disposalActionsPath, assetManager)).postings[0].reviewActions.approve.allowed, false);
   const approvedDisposal = await post(localAccountingManager, `${disposalPath}/${disposalDraft.json().posting.id}/review`, {
     decision: 'approve', reason: 'Custo, depreciação acumulada e perda conferidos',
   });
@@ -7080,9 +7091,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const updatedFxQuote = await post(fxMaker, '/api/fx/quotes', { ...quoteKey, rate: '5.25' });
   assert.equal(updatedFxQuote.statusCode, 201, updatedFxQuote.payload);
   const updatedFxId = updatedFxQuote.json().quote.id;
+  const fxReviewActionPath = `/api/fx/quotes/${updatedFxId}/comparison?reviewAction=1`;
+  const availableFxReview = await get(fxReviewActionPath, fxChecker);
+  assert.deepEqual(availableFxReview.reviewAction, { allowed: true, blocker: null });
+  assert.equal((await get(fxReviewActionPath, fxMaker)).reviewAction.blocker, 'FX_ACCESS_DENIED');
+  assert.deepEqual(await get(`${fxReviewActionPath}&download=1`, fxChecker), availableFxReview);
   const currentFx = `${fxQuotesQuery}&approvalUse=CURRENT`;
   assert.deepEqual((await get(`/api/fx/quotes?${currentFx}`, fxChecker)).quotes.map(row => row.id), [quote.id]);
   const updatedFxReview = await post(fxChecker, `/api/fx/quotes/${updatedFxId}/review`, { decision: 'approve', reason: 'Versão de teste revisada' });
+  assert.equal((await get(fxReviewActionPath, fxChecker)).reviewAction.blocker, 'FX_ALREADY_REVIEWED');
   assert.equal(updatedFxReview.statusCode, 200, updatedFxReview.payload);
   const fxVersionComparisonPath = `/api/fx/quotes/${updatedFxId}/comparison`;
   const fxVersionComparison = await get(fxVersionComparisonPath, fxChecker);
@@ -7349,6 +7366,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const pendingPublication = await post(taxMaker, catalogPublicationPath, publicationInput);
   assert.equal(pendingPublication.statusCode, 201, pendingPublication.payload);
   const catalogPublicationId = pendingPublication.json().publication.id;
+  const taxPublicationActionPath = `${catalogPublicationPath}/${catalogPublicationId}/export?reviewAction=1`;
+  const taxPublicationOptions = await get(taxPublicationActionPath, taxChecker);
+  assert.deepEqual(taxPublicationOptions.publication.reviewAction, { allowed: true, blocker: null });
+  assert.equal((await get(taxPublicationActionPath, taxMaker)).publication.reviewAction.blocker, 'TAX_CATALOG_PUBLICATION_DENIED');
   const publicationConfirmed = await post(taxChecker, `${catalogPublicationPath}/${catalogPublicationId}/review`, {
     decision: 'confirm', reason: 'Evidência da publicação no ambiente de testes conferida',
   });

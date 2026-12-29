@@ -163,9 +163,26 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     assert.equal(proposal.regulatoryChangeId, changeId);
     assert.equal(proposal.status, 'PENDING');
     assert.equal(proposal.environment, 'sandbox');
+    const actionQuery = { ruleVersionId: v1.id, reviewAction: '1' };
+    const reviewCases = [
+      [publishingReviewer, { allowed: true, blocker: null }],
+      [publishingWriter, { allowed: false, blocker: 'TAX_CATALOG_PUBLICATION_DENIED' }],
+      [{ ...publishingReviewer, id: publishingWriter.id }, { allowed: false, blocker: 'TAX_CATALOG_PUBLICATION_SEGREGATION' }],
+    ];
+    for (const [actor, expected] of reviewCases) {
+      const queue = await listTaxCatalogPublications(db, actor, actionQuery);
+      assert.deepEqual(queue.publications[0].reviewAction, expected);
+      assert.deepEqual(await exportTaxCatalogPublications(db, actor, actionQuery), { schemaVersion: 1, filters: actionQuery, ...queue });
+      const dossier = await exportTaxCatalogPublicationDossier(db, actor, proposal.id, actionQuery);
+      assert.deepEqual(dossier.publication, queue.publications[0]);
+    }
+    await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { reviewAction: '0' }),
+      { code: 'INVALID_TAX_CATALOG_PUBLICATION_REVIEW_ACTION' });
     await assert.rejects(decide(proposal.id, 'confirm', { ...publishingReviewer, id: writer.id }), { code: 'TAX_CATALOG_PUBLICATION_SEGREGATION' });
     await assert.rejects(decide(proposal.id, 'confirm', { ...publishingReviewer, branchId: 'mg' }), { code: 'TAX_CATALOG_PUBLICATION_NOT_FOUND' });
     assert.equal((await decide(proposal.id, 'reject')).status, 'REJECTED');
+    assert.deepEqual((await listTaxCatalogPublications(db, publishingReviewer, actionQuery)).publications[0].reviewAction,
+      { allowed: false, blocker: 'TAX_CATALOG_PUBLICATION_ALREADY_REVIEWED' });
     const retry = await submit(publishingWriter, { ...draft, reference: 'PUB-03' });
     const decisions = await Promise.allSettled([decide(retry.id), decide(retry.id)]);
     assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
@@ -274,6 +291,16 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     const app = Fastify();
     t.after(() => app.close());
     registerReviewRoutes(app, db, { requireActor: () => publishingReviewer });
+    const actionReport = await app.inject({
+      method: 'GET',
+      url: `/api/tax-rules/publications?asOf=${beforeReview.asOf}&reference=PUB-UTC-INICIO&reviewAction=1`,
+    });
+    assert.equal(actionReport.statusCode, 200, actionReport.payload);
+    assert.equal(actionReport.headers['cache-control'], 'private, no-store');
+    const [publicationWithAction] = actionReport.json().publications;
+    assert.equal(publicationWithAction.id, historicalPublication.id);
+    assert.equal(publicationWithAction.status, 'PENDING');
+    assert.deepEqual(publicationWithAction.reviewAction, { allowed: false, blocker: 'TAX_CATALOG_PUBLICATION_HISTORICAL_READ_ONLY' });
     const report = await app.inject({
       method: 'GET',
       url: `/api/tax-rules/publications/${historicalPublication.id}/export?asOf=${beforeReview.asOf}`,
@@ -282,6 +309,9 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     assert.equal(report.headers['cache-control'], 'private, no-store');
     assert.equal(report.headers['content-disposition'], 'attachment; filename="dossie-publicacao-tributaria-teste.json"');
     assert.deepEqual(report.json(), JSON.parse(JSON.stringify(historicalDossier)));
+    const actionDossier = await exportTaxCatalogPublicationDossier(db, publishingReviewer, historicalPublication.id,
+      { ...beforeReview, reviewAction: '1' });
+    assert.deepEqual(JSON.parse(JSON.stringify(actionDossier.publication)), publicationWithAction);
     const afterReview = await exportTaxCatalogPublicationDossier(db, publishingReviewer, historicalPublication.id, { asOf: '2020-01-02' });
     assert.equal(afterReview.publication.status, 'REJECTED');
     assert.equal(afterReview.publication.reviewedBy, 'checker');

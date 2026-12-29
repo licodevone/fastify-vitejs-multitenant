@@ -17,6 +17,11 @@ const baseColumns = `id, asset_id AS "assetId", acquisition_id AS "acquisitionId
   reason, created_by AS "createdBy", created_at AS "createdAt"`;
 const columns = `${baseColumns}, status, reviewed_by AS "reviewedBy",
   reviewed_at AS "reviewedAt", review_reason AS "reviewReason", posted_entry_id::text AS "postedEntryId"`;
+const basisBlockers = new Set([
+  'ASSET_DISPOSAL_NOT_RECORDED', 'ASSET_DISPOSAL_ACQUISITION_REQUIRED', 'ASSET_DISPOSAL_DEPRECIATION_REQUIRED',
+  'ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS', 'INVALID_ASSET_DISPOSAL_LOSS_ACCOUNT', 'INVALID_ASSET_DISPOSAL_ACCOUNTS',
+  'ASSET_DISPOSAL_SNAPSHOT_CHANGED',
+]);
 
 function scope(actor, role) {
   if (!(role ? actor?.role === role : readers.includes(actor?.role)) || !actor.id || !actor.companyId || !actor.branchId) {
@@ -93,6 +98,14 @@ async function carryingBasis(client, parameters, asset) {
   return { acquisition, contraAccount, accumulated, carrying };
 }
 
+async function disposalPeriodStatus(db, companyId, period) {
+  if (!period) return 'NOT_APPLICABLE';
+  const { rows: [calendar] } = await db.query(`SELECT coalesce(period.status, 'NOT_REGISTERED') AS status
+    FROM erp_accounting_policy policy LEFT JOIN erp_accounting_period period ON period.company_id = policy.company_id AND period.period = $2
+    WHERE policy.company_id = $1`, [companyId, `${period}-01`]);
+  return calendar?.status ?? 'POLICY_MISSING';
+}
+
 export async function previewAssetDisposal(db, actor, assetId) {
   const parameters = scope(actor);
   const asset = await getAsset(db, actor, assetId);
@@ -105,10 +118,7 @@ export async function previewAssetDisposal(db, actor, assetId) {
   const { complete, accounts, consistentAccounts, accumulated } = assessDisposalDepreciation(periods, acquisition);
   const { rows: [posting] } = await db.query(`SELECT id, status, posted_entry_id::text AS "postedEntryId"
     FROM erp_asset_disposal WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status <> 'REJECTED'`, keys);
-  const { rows: [calendar] } = await db.query(`SELECT coalesce(period.status, 'NOT_REGISTERED') AS status
-    FROM erp_accounting_policy policy LEFT JOIN erp_accounting_period period ON period.company_id = policy.company_id AND period.period = $2
-    WHERE policy.company_id = $1`, [asset.companyId, period ? `${period}-01` : null]);
-  const periodStatus = !period ? 'NOT_APPLICABLE' : calendar?.status ?? 'POLICY_MISSING';
+  const periodStatus = await disposalPeriodStatus(db, asset.companyId, period);
   const blockers = [];
   if (!period) blockers.push('ASSET_DISPOSAL_NOT_RECORDED');
   if (acquisitionStatus !== 'MATCHED') blockers.push('ASSET_DISPOSAL_ACQUISITION_REQUIRED');
@@ -129,7 +139,7 @@ export async function previewAssetDisposal(db, actor, assetId) {
   carryingMinor: carrying, lossAccountRequired: carrying === null ? null : BigInt(carrying) > 0n, posting: posting ?? null };
 }
 
-async function disposalBasis(client, parameters, asset, lossAccount) {
+async function disposalBasis(client, parameters, asset, lossAccount, { lockAccounts = true } = {}) {
   const { acquisition, contraAccount, accumulated, carrying } = await carryingBasis(client, parameters, asset);
   if (carrying > 0n && (typeof lossAccount !== 'string' || !account.test(lossAccount))) {
     fail(400, 'Informe a conta de despesa da perda na baixa.', 'INVALID_ASSET_DISPOSAL_LOSS_ACCOUNT');
@@ -139,7 +149,7 @@ async function disposalBasis(client, parameters, asset, lossAccount) {
   }
   const loss = carrying === 0n ? null : lossAccount;
   const { rows: accounts } = await client.query(`SELECT code, type FROM erp_chart_account
-    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable ORDER BY code FOR SHARE`,
+    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable ORDER BY code${lockAccounts ? ' FOR SHARE' : ''}`,
   [asset.companyId, [acquisition.account, contraAccount, loss].filter(Boolean)]);
   const type = new Map(accounts.map(row => [row.code, row.type]));
   if (type.get(acquisition.account) !== 'ASSET' || (contraAccount && type.get(contraAccount) !== 'ASSET') || (loss && type.get(loss) !== 'EXPENSE')) {
@@ -153,13 +163,51 @@ async function disposalBasis(client, parameters, asset, lossAccount) {
     assetAccount: acquisition.account, accumulatedAccount: contraAccount, lossAccount: loss, lines };
 }
 
-export async function listAssetDisposal(db, actor, assetId, { status, asOf } = {}) {
+function reviewBlocker(actor, posting) {
+  if (actor.role !== 'accounting_manager') return {
+    statusCode: 403, code: 'ASSET_DISPOSAL_ACCESS_DENIED', message: 'Perfil sem acesso à revisão contábil da baixa.',
+  };
+  if (posting.createdBy === actor.id) return {
+    statusCode: 403, code: 'ASSET_DISPOSAL_SEGREGATION', message: 'A contabilização exige revisão independente.',
+  };
+  if (posting.status !== 'PENDING') return {
+    statusCode: 409, code: 'ASSET_DISPOSAL_ALREADY_REVIEWED', message: 'A baixa já recebeu uma decisão.',
+  };
+  return null;
+}
+
+async function validateApprovalBasis(db, parameters, asset, posting, options) {
+  const basis = await disposalBasis(db, parameters, asset, posting.lossAccount, options);
+  if (basis.acquisitionId !== posting.acquisitionId || !isDeepStrictEqual(basis.lines, posting.lines)
+    || asset.disposalDate !== posting.disposalDate || asset.currency !== posting.currency || asset.assetTag !== posting.assetTag) {
+    fail(409, 'A base contábil diverge da solicitação. Rejeite e registre nova baixa.', 'ASSET_DISPOSAL_SNAPSHOT_CHANGED');
+  }
+}
+
+async function approvalBlocker(db, parameters, asset, posting) {
+  try {
+    await validateApprovalBasis(db, parameters, asset, posting, { lockAccounts: false });
+  } catch (error) {
+    if (!basisBlockers.has(error.code)) throw error;
+    return { code: error.code, message: error.message };
+  }
+  const periodStatus = await disposalPeriodStatus(db, asset.companyId, posting.period);
+  if (periodStatus === 'CLOSED') return {
+    code: 'ACCOUNTING_PERIOD_CLOSED', message: `O período contábil ${posting.period} está fechado.`,
+  };
+  if (periodStatus === 'POLICY_MISSING') return {
+    code: 'ACCOUNTING_POLICY_MISSING', message: 'Configure o calendário contábil da empresa.',
+  };
+  return null;
+}
+
+export async function listAssetDisposal(db, actor, assetId, { status, asOf, reviewActions } = {}) {
   const parameters = scope(actor);
   const statusFilter = assetPostingStatusFilter(status);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe a data de corte da baixa no formato AAAA-MM-DD.', 'INVALID_ASSET_DISPOSAL_CUTOFF');
   }
-  await getAsset(db, actor, assetId);
+  const asset = await getAsset(db, actor, assetId);
   const { rows } = await db.query(`WITH cutoff AS (
     SELECT (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
   ), visible AS (
@@ -175,7 +223,18 @@ export async function listAssetDisposal(db, actor, assetId, { status, asOf } = {
   )
   SELECT * FROM visible WHERE ($4::text IS NULL OR status = $4)
   ORDER BY "createdAt" DESC, id DESC LIMIT 101`, [...parameters, assetId, statusFilter, asOf ?? null]);
-  return { postings: rows.slice(0, 100), truncated: rows.length > 100, ...(asOf === undefined ? {} : { asOf }) };
+  const postings = rows.slice(0, 100);
+  if (reviewActions === '1') {
+    for (const posting of postings) {
+      const blocked = asOf === undefined ? reviewBlocker(actor, posting) : {
+        code: 'ASSET_DISPOSAL_HISTORICAL_VIEW', message: 'A revisão está disponível na consulta atual.',
+      };
+      const rejection = blocked && { code: blocked.code, message: blocked.message };
+      const approval = rejection ?? await approvalBlocker(db, parameters, asset, posting);
+      posting.reviewActions = { approve: { allowed: !approval, blocker: approval }, reject: { allowed: !rejection, blocker: rejection } };
+    }
+  }
+  return { postings, truncated: rows.length > 100, ...(asOf === undefined ? {} : { asOf }) };
 }
 
 export async function exportAssetDisposal(db, actor, assetId, { status, asOf } = {}) {
@@ -282,17 +341,13 @@ export async function reviewAssetDisposal(client, actor, assetId, id, { decision
   const where = 'company_id = $1 AND branch_id = $2 AND asset_id = $3 AND id = $4';
   const { rows: [posting] } = await client.query(`SELECT ${columns} FROM erp_asset_disposal WHERE ${where} FOR UPDATE`, keys);
   if (!posting) fail(404, 'Baixa contábil não encontrada para este ativo.', 'ASSET_DISPOSAL_NOT_FOUND');
-  if (posting.createdBy === actor.id) fail(403, 'A contabilização exige revisão independente.', 'ASSET_DISPOSAL_SEGREGATION');
-  if (posting.status !== 'PENDING') fail(409, 'A baixa já recebeu uma decisão.', 'ASSET_DISPOSAL_ALREADY_REVIEWED');
+  const blocked = reviewBlocker(actor, posting);
+  if (blocked) fail(blocked.statusCode, blocked.message, blocked.code);
 
   let effectiveAt = null;
   let postedEntryId = null;
   if (decision === 'approve') {
-    const basis = await disposalBasis(client, parameters, asset, posting.lossAccount);
-    if (basis.acquisitionId !== posting.acquisitionId || !isDeepStrictEqual(basis.lines, posting.lines)
-      || asset.disposalDate !== posting.disposalDate || asset.currency !== posting.currency || asset.assetTag !== posting.assetTag) {
-      fail(409, 'A base contábil diverge da solicitação. Rejeite e registre nova baixa.', 'ASSET_DISPOSAL_SNAPSHOT_CHANGED');
-    }
+    await validateApprovalBasis(client, parameters, asset, posting);
     const { rows: [policy] } = await client.query(`SELECT $2::date::timestamp AT TIME ZONE time_zone AS effective
       FROM erp_accounting_policy WHERE company_id = $1 FOR SHARE`, [actor.companyId, posting.disposalDate]);
     if (!policy) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');

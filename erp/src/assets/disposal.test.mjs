@@ -132,15 +132,35 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   assert.equal(inReview.posting.id, accepted.id);
   const approve = (who = reviewer) => transaction(db, client => reviewAssetDisposal(client, who, asset.id, accepted.id,
     { decision: 'approve', reason: 'Termo de baixa e contas conferidos' }));
+  const actions = (who = reviewer) => transaction(db, async client => {
+    const { postings: [posting] } = await listAssetDisposal(client, who, asset.id, { status: 'PENDING', reviewActions: '1' });
+    return posting.reviewActions;
+  }, { consistentSnapshot: true });
+  const allowed = { allowed: true, blocker: null };
+  assert.deepEqual(await actions(), { approve: allowed, reject: allowed });
+  assert.equal((await actions(manager)).approve.blocker.code, 'ASSET_DISPOSAL_ACCESS_DENIED');
+  assert.equal((await actions({ ...reviewer, id: manager.id })).reject.blocker.code, 'ASSET_DISPOSAL_SEGREGATION');
   await assert.rejects(approve({ ...reviewer, id: manager.id }), { code: 'ASSET_DISPOSAL_SEGREGATION' });
+  await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = $1 AND code = 'DISPOSAL_LOSS'", [reviewer.companyId]);
+  const disabledAccount = await actions();
+  assert.equal(disabledAccount.approve.blocker.code, 'INVALID_ASSET_DISPOSAL_ACCOUNTS');
+  assert.deepEqual(disabledAccount.reject, allowed);
+  await assert.rejects(approve(), { code: 'INVALID_ASSET_DISPOSAL_ACCOUNTS' });
+  await db.query("UPDATE erp_chart_account SET active = true WHERE company_id = $1 AND code = 'DISPOSAL_LOSS'", [reviewer.companyId]);
   const period = change => transaction(db, client => changePeriod(client, reviewer, { period: '2026-02', action: change, reason: 'Teste do bloqueio' }));
   await period('close');
   const closedPeriod = await preview();
   assert.deepEqual(closedPeriod.blockers, ['ACCOUNTING_PERIOD_CLOSED']);
   assert.equal(closedPeriod.status, 'BLOCKED');
+  const closedActions = await actions();
+  assert.equal(closedActions.approve.blocker.code, 'ACCOUNTING_PERIOD_CLOSED');
+  assert.deepEqual(closedActions.reject, allowed);
   await assert.rejects(approve(), { code: 'ACCOUNTING_PERIOD_CLOSED' });
-  assert.equal((await listAssetDisposal(db, reviewer, asset.id)).postings[0].status, 'PENDING');
+  const [stillPending] = (await listAssetDisposal(db, reviewer, asset.id)).postings;
+  assert.equal(stillPending.status, 'PENDING');
+  assert.equal(stillPending.reviewActions, undefined);
   await period('reopen');
+  assert.deepEqual(await actions(), { approve: allowed, reject: allowed });
   const outcome = await Promise.allSettled([approve(), approve()]);
   assert.equal(outcome.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(outcome.find(result => result.status === 'rejected').reason.code, 'ASSET_DISPOSAL_ALREADY_REVIEWED');
@@ -198,6 +218,11 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     assert.equal(pendingPage.asOf, cutoff.asOf);
     assert.deepEqual(pendingPage.postings.map(({ id, status, reviewedAt, reviewedBy, reviewReason, postedEntryId }) =>
       [id, status, reviewedAt, reviewedBy, reviewReason, postedEntryId]), [[accepted.id, 'PENDING', null, null, null, null]]);
+    const [historical] = (await listAssetDisposal(client, reviewer, asset.id, { ...cutoff, reviewActions: '1' })).postings;
+    for (const action of Object.values(historical.reviewActions)) {
+      assert.equal(action.allowed, false);
+      assert.equal(action.blocker.code, 'ASSET_DISPOSAL_HISTORICAL_VIEW');
+    }
     assert.deepEqual(await exportAssetDisposal(client, registrar, asset.id, cutoff),
       { schemaVersion: 1, assetId: asset.id, filters: cutoff, ...pendingPage });
     assert.deepEqual((await listAssetDisposal(client, registrar, asset.id, { ...cutoff, status: 'APPROVED' })).postings, []);

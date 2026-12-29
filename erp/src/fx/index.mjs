@@ -105,18 +105,25 @@ export async function createFxQuote(client, actor, input) {
   return quote;
 }
 
+function quoteReviewBlocker(actor, quote) {
+  if (actor.role !== checkerRole) return 'FX_ACCESS_DENIED';
+  if (actor.id === quote.createdBy) return 'FX_SEGREGATION_REQUIRED';
+  return quote.status === 'PENDING' ? null : 'FX_ALREADY_REVIEWED';
+}
+
 export async function reviewFxQuote(client, actor, id, input) {
   if (actor.role !== checkerRole) fail(403, 'Somente o revisor pode decidir uma cotação.', 'FX_ACCESS_DENIED');
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
   if (!['approve', 'reject'].includes(input.decision)) fail(400, 'Informe uma decisão válida.', 'INVALID_FX_DECISION');
   const reason = label(input.reason, 'a justificativa', 400);
   const { rows: [previous] } = await client.query(
-    'SELECT status, created_by FROM erp_fx_quote WHERE company_id = $1 AND id = $2 FOR UPDATE',
+    'SELECT status, created_by AS "createdBy" FROM erp_fx_quote WHERE company_id = $1 AND id = $2 FOR UPDATE',
     [actor.companyId, id],
   );
   if (!previous) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
-  if (previous.created_by === actor.id) fail(403, 'O registrador não pode revisar a própria cotação.', 'FX_SEGREGATION_REQUIRED');
-  if (previous.status !== 'PENDING') fail(409, 'A cotação já foi revisada.', 'FX_ALREADY_REVIEWED');
+  const blocker = quoteReviewBlocker(actor, previous);
+  if (blocker === 'FX_SEGREGATION_REQUIRED') fail(403, 'O registrador não pode revisar a própria cotação.', blocker);
+  if (blocker === 'FX_ALREADY_REVIEWED') fail(409, 'A cotação já foi revisada.', blocker);
   const { rows: [quote] } = await client.query(
     `UPDATE erp_fx_quote SET status = $3, reviewed_by = $4, reviewed_at = GREATEST(clock_timestamp(), created_at),
        review_reason = $5 WHERE company_id = $1 AND id = $2 RETURNING ${fields}`,
@@ -243,8 +250,11 @@ export async function exportFxQuoteDossier(db, actor, id, { asOf } = {}) {
   return { schemaVersion: 1, quote, ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function compareFxQuoteVersion(db, actor, id, { asOf } = {}) {
+export async function compareFxQuoteVersion(db, actor, id, { asOf, reviewAction } = {}) {
   const params = quoteVersionParameters(actor, id, asOf);
+  if (reviewAction !== undefined && reviewAction !== '1') {
+    fail(400, 'Use reviewAction=1 para consultar a disponibilidade do parecer.', 'INVALID_FX_REVIEW_ACTION');
+  }
   const { rows: [report] } = await db.query(`${versionCutoff}, previous AS (
     SELECT quote.* FROM erp_fx_quote quote JOIN selected ON
       (quote.company_id, quote.base_currency, quote.quote_currency, quote.rate_date, quote.source) =
@@ -256,7 +266,9 @@ export async function compareFxQuoteVersion(db, actor, id, { asOf } = {}) {
     (SELECT to_jsonb(record) FROM (SELECT ${fields} FROM previous) record) AS "previousApproval"`, params);
   if (!report.quote) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
   const { quote, previousApproval } = report;
+  const blocker = asOf === undefined ? quoteReviewBlocker(actor, quote) : 'FX_HISTORICAL_READ_ONLY';
   return { schemaVersion: 1, quote, previousApproval, ...(asOf === undefined ? {} : { asOf }),
+    ...(reviewAction === '1' ? { reviewAction: { allowed: blocker === null, blocker } } : {}),
     difference: previousApproval ? rateDifference(previousApproval.rate, quote.rate) : null };
 }
 

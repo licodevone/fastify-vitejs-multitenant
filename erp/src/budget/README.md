@@ -10,6 +10,8 @@ O painel permite baixar o cadastro em `GET /api/budget/registry/export`. O JSON 
 
 Use `limit` de 1 a 100 e envie `nextCursor` como `cursor` com os mesmos filtros para seguir pela competência decrescente, centro de custo e moeda. A consulta paginada e o JSON informam `total` como texto decimal para o recorte completo e incluem os centros de custo das dotações da página.
 
+Use `approvalAction=1` no cadastro e na exportação para consultar a disponibilidade de aprovação por dotação. `approvalAction` informa `allowed` e o primeiro `blocker` de perfil, autoria ou situação, conforme as regras do comando de aprovação. O painel usa esse diagnóstico para apresentar a ação ao perfil autenticado.
+
 ## Conferência do uso de orçamento aprovado
 
 O serviço `getBudgetUsage(db, actor, budgetId)` consulta um limite aprovado na filial do gerente, do aprovador orçamentário ou da controladoria. A competência e a moeda são as do limite. A consulta informa reservas, compromissos, liberações e disponibilidade em unidades monetárias mínimas, com totais exatos para todo o histórico e até 100 revisões no detalhamento.

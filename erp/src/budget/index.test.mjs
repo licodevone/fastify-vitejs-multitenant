@@ -48,6 +48,34 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   await assert.rejects(limit(remote, { ...budgetRef, amountMinor: 100 }), { code: 'COST_CENTER_NOT_FOUND' });
   const draft = await limit(manager, { ...budgetRef, amountMinor: 100 });
   assert.equal(draft.availableMinor, 0);
+  const approvalSelection = { approvalAction: '1', limit: '1' };
+  const approverRegistry = await listBudgetRegistry(db, approver, approvalSelection);
+  assert.deepEqual(approverRegistry.budgets[0].approvalAction, { allowed: true, blocker: null });
+  const creatorAsApprover = { ...approver, id: manager.id };
+  assert.deepEqual((await listBudgetRegistry(db, creatorAsApprover, approvalSelection)).budgets[0].approvalAction,
+    { allowed: false, blocker: 'BUDGET_SEGREGATION' });
+  assert.deepEqual((await listBudgetRegistry(db, requester, approvalSelection)).budgets[0].approvalAction,
+    { allowed: false, blocker: 'BUDGET_ACCESS_DENIED' });
+  assert.deepEqual((await listBudgetRegistry(db, external, approvalSelection)).budgets, []);
+  assert.deepEqual(await exportBudgetRegistry(db, approver, approvalSelection), {
+    schemaVersion: 1, filters: { approvalAction: '1', limit: 1 }, ...approverRegistry,
+  });
+  await t.test('o cadastro contextual informa a decisão e impede cache na consulta e no download', async routeTest => {
+    const app = Fastify();
+    routeTest.after(() => app.close());
+    registerFinancialPilotRoutes(app, db, { requireActor: () => approver });
+    const path = '/api/budget/registry';
+    const query = '?approvalAction=1&limit=1';
+    const response = await app.inject(path + query);
+    assert.equal(response.statusCode, 200, response.payload);
+    assert.equal(response.headers['cache-control'], 'private, no-store');
+    assert.deepEqual(response.json(), JSON.parse(JSON.stringify(approverRegistry)));
+    const download = await app.inject(path + '/export' + query);
+    assert.equal(download.statusCode, 200, download.payload);
+    assert.equal(download.headers['cache-control'], 'private, no-store');
+    assert.deepEqual(download.json(), { schemaVersion: 1, filters: { approvalAction: '1', limit: 1 }, ...response.json() });
+  });
+  await assert.rejects(listBudgetRegistry(db, approver, { approvalAction: '0' }), { code: 'INVALID_BUDGET_APPROVAL_ACTION' });
   assert.deepEqual(await exportBudgetRegistry(db, requester), { schemaVersion: 1, centers: [center], budgets: [draft] });
   assert.deepEqual(await exportBudgetRegistry(db, remote), { schemaVersion: 1, centers: [], budgets: [] });
   assert.deepEqual(await exportBudgetRegistry(db, external), { schemaVersion: 1, centers: [], budgets: [] });
@@ -78,6 +106,9 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   await assert.rejects(guard(first, 'approve'), { code: 'PURCHASE_BUDGET_RESERVATION_REQUIRED' });
   await assert.rejects(guard({ ...first, currency: 'USD' }, 'create', null), { code: 'BUDGET_NOT_FOUND' });
   assert.equal((await approve(approver, draft.id)).availableMinor, 100);
+  assert.deepEqual((await listBudgetRegistry(db, approver, approvalSelection)).budgets[0].approvalAction,
+    { allowed: false, blocker: 'BUDGET_INVALID_STATE' });
+  await assert.rejects(approve(approver, draft.id), { code: 'BUDGET_INVALID_STATE' });
   assert.deepEqual(await listBudgetRegistry(db, external), { centers: [], budgets: [] });
   const attempts = await Promise.allSettled([first, second].map(record => guard(record, 'submit')));
   assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);

@@ -70,12 +70,18 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
 
   const next = await create(maker, { ...quoteInput, rate: '4.8000' });
   assert.equal(next.version, 2);
+  const actionsFor = async actor => (await compareFxQuoteVersion(db, actor, next.id, { reviewAction: '1' })).reviewAction;
+  assert.deepEqual(await actionsFor(checker), { allowed: true, blocker: null });
+  assert.equal((await actionsFor(maker)).blocker, 'FX_ACCESS_DENIED');
+  assert.equal((await actionsFor({ ...checker, id: maker.id })).blocker, 'FX_SEGREGATION_REQUIRED');
+  await assert.rejects(compareFxQuoteVersion(db, checker, next.id, { reviewAction: '0' }), { code: 'INVALID_FX_REVIEW_ACTION' });
   assert.equal(next.rate, '4.8');
   const usingApproved = await convertFx(db, maker, conversion);
   assert.equal(usingApproved.quote.version, 1);
   const usableQuotes = { source: quoteInput.source, approvalUse: 'CURRENT' };
   assert.deepEqual((await listFxQuotes(db, maker, usableQuotes)).quotes.map(row => row.id), [quote.id]);
   await review(checker, next.id, 'reject');
+  assert.equal((await actionsFor(checker)).blocker, 'FX_ALREADY_REVIEWED');
   const third = await create(maker, { ...quoteInput, rate: '0.000000000001' });
   assert.deepEqual((await listFxQuotes(db, maker, usableQuotes)).quotes.map(row => row.id), [quote.id]);
   await review(checker, third.id, 'approve');
@@ -274,8 +280,9 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
     const pendingRegistry = await listFxQuotes(db, checker, { ...range, asOf, status: 'PENDING' });
     assert.deepEqual(pendingRegistry.quotes.map(row => [row.rate, row.reviewedAt, row.reviewedBy, row.reviewReason]), [['5.02', null, null, null]]);
     const pendingVersionId = pendingRegistry.quotes[0].id;
-    const versionAtCutoff = await compareFxQuoteVersion(db, checker, pendingVersionId, { asOf });
+    const versionAtCutoff = await compareFxQuoteVersion(db, checker, pendingVersionId, { asOf, reviewAction: '1' });
     assert.equal(versionAtCutoff.asOf, asOf);
+    assert.deepEqual(versionAtCutoff.reviewAction, { allowed: false, blocker: 'FX_HISTORICAL_READ_ONLY' });
     assert.deepEqual([versionAtCutoff.quote.status, versionAtCutoff.quote.reviewReason, versionAtCutoff.previousApproval.rate, versionAtCutoff.difference],
       ['PENDING', null, '5.01', '0.01']);
     const historicalDossier = await exportFxQuoteDossier(db, checker, pendingVersionId, { asOf });

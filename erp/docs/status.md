@@ -483,6 +483,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Projetos. A lista e o dossiê de medições mostram se o perfil autenticado pode registrar o parecer, com as mesmas verificações do comando.
 - Câmbio. O dossiê individual e a comparação entre versões preservam a data de corte UTC, inclusive na seleção da aprovação anterior.
 
+- Câmbio. O comparativo da cotação indica se a pessoa pode registrar o parecer, conforme perfil, autoria e situação da versão.
+- Orçamento. O registro de dotações informa se o perfil pode aprovar e qual regra impede o comando.
+- Fiscal. O registro e o dossiê de publicações tributárias de teste indicam se o perfil pode revisar, inclusive com bloqueio no corte histórico.
+- Patrimônio. A consulta de baixas distingue a disponibilidade de aprovar ou rejeitar conforme a situação e os requisitos contábeis.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

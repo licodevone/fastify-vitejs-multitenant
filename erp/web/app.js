@@ -384,7 +384,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.governance = risks;
   } else if (["orcamentos", "patrimonio", "grupo"].includes(view)) {
-    const endpoints = { orcamentos: "/api/budget/registry?limit=50", patrimonio: "/api/assets?limit=50", grupo: "/api/consolidation/groups" };
+    const endpoints = { orcamentos: "/api/budget/registry?limit=50&approvalAction=1", patrimonio: "/api/assets?limit=50", grupo: "/api/consolidation/groups" };
     const [data, assetLinks] = await Promise.all([api(endpoints[view]),
       view === "patrimonio" && state.actor.role === "asset_manager" ? api("/api/maintenance/asset-links") : null]);
     if (version !== state.selectionVersion) return;

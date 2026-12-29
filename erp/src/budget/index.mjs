@@ -5,6 +5,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const periodPattern = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const codeFormat = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const readRoles = ['budget_manager', 'budget_approver', 'controller', 'requester', 'approver'];
+const approvalRoles = ['budget_approver'];
 const usageRoles = ['budget_manager', 'budget_approver', 'controller'];
 const releaseActions = new Set(['reject', 'amend', 'cancel']);
 const allocationStatuses = new Set(['RESERVED', 'COMMITTED', 'RELEASED']);
@@ -67,8 +68,17 @@ function normalizeCostCenterCode(value) {
   return code;
 }
 
-async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency, cursor, limit } = {}) {
+function budgetApprovalBlocker(actor, budget) {
+  if (!approvalRoles.includes(actor.role)) return 'BUDGET_ACCESS_DENIED';
+  if (budget.created_by === actor.id) return 'BUDGET_SEGREGATION';
+  return budget.status === 'DRAFT' ? null : 'BUDGET_INVALID_STATE';
+}
+
+async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency, cursor, limit, approvalAction } = {}) {
   authorize(actor, readRoles);
+  if (approvalAction !== undefined && approvalAction !== '1') {
+    fail(400, 'Use approvalAction=1 para consultar a disponibilidade da aprovação.', 'INVALID_BUDGET_APPROVAL_ACTION');
+  }
   if (status !== undefined && !['DRAFT', 'APPROVED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as dotações.', 'INVALID_BUDGET_STATUS');
   }
@@ -114,14 +124,21 @@ async function readBudgetRegistry(db, actor, { status, costCenterCode, period, c
     ],
   );
   if (!budgets.rows[0].cursorFound) fail(400, 'Use um cursor do recorte de dotações consultado.', 'INVALID_BUDGET_REGISTRY_CURSOR');
-  const page = budgets.rows[0].id ? budgets.rows.slice(0, size).map(budgetRow) : [];
+  const page = budgets.rows[0].id ? budgets.rows.slice(0, size).map(row => {
+    const budget = budgetRow(row);
+    if (approvalAction === '1') {
+      const blocker = budgetApprovalBlocker(actor, row);
+      budget.approvalAction = { allowed: blocker === null, blocker };
+    }
+    return budget;
+  }) : [];
   const centers = await db.query(
     `(SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR code = $3) ORDER BY code LIMIT 100)
      UNION (SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2 AND id = ANY($4::uuid[]))
      ORDER BY code`, [...scope, code ?? null, paged ? page.map(row => row.costCenterId) : []],
   );
-  const filters = Object.fromEntries(Object.entries({ status, costCenterCode: code, period, currency,
+  const filters = Object.fromEntries(Object.entries({ status, costCenterCode: code, period, currency, approvalAction,
     cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { filters, registry: { centers: centers.rows.map(centerRow), budgets: page,
     ...(paged ? { total: budgets.rows[0].total, nextCursor: budgets.rows.length > size ? page.at(-1).id : null } : {}) } };
@@ -533,15 +550,16 @@ export async function createBudget(client, actor, { costCenterId, period, curren
 }
 
 export async function approveBudget(client, actor, id, { reason }) {
-  authorize(actor, ['budget_approver']);
+  authorize(actor, approvalRoles);
   const justification = label(reason, 'a justificativa', 400);
   const scope = [actor.companyId, actor.branchId, validId(id, 'BUDGET_NOT_FOUND')];
   const { rows: [budget] } = await client.query(
     'SELECT created_by, status FROM erp_budget_limit WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', scope,
   );
   if (!budget) fail(404, 'Orçamento não encontrado na filial.', 'BUDGET_NOT_FOUND');
-  if (budget.created_by === actor.id) fail(403, 'O autor não pode aprovar o próprio orçamento.', 'BUDGET_SEGREGATION');
-  if (budget.status !== 'DRAFT') fail(409, 'O orçamento já foi aprovado.', 'BUDGET_INVALID_STATE');
+  const blocker = budgetApprovalBlocker(actor, budget);
+  if (blocker === 'BUDGET_SEGREGATION') fail(403, 'O autor não pode aprovar o próprio orçamento.', blocker);
+  if (blocker === 'BUDGET_INVALID_STATE') fail(409, 'O orçamento já foi aprovado.', blocker);
   const { rows: [approved] } = await client.query(
     `UPDATE erp_budget_limit SET status = 'APPROVED', approved_by = $4, approved_at = clock_timestamp(), approval_reason = $5
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *, ${limitPeriod}`, [...scope, actor.id, justification],

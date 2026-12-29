@@ -14,6 +14,8 @@ Com `limit` de 1 a 100, a consulta e a exportação informam `total`, a contagem
 
 `GET /api/fx/quotes/:id/comparison` compara a versão selecionada com a última aprovação de número inferior na mesma empresa, par, data e fonte. A diferença decimal em texto é a taxa selecionada menos a anterior. Sem aprovação anterior, `previousApproval` e `difference` são nulos. O painel oferece a consulta e o JSON por `download=1`.
 
+Use `reviewAction=1` na comparação para saber se o perfil autenticado pode aprovar ou rejeitar. O diagnóstico usa as regras de perfil, autoria e situação do comando de revisão. O painel oferece as decisões no comparativo atual. Com `asOf`, o JSON identifica que a revisão está bloqueada na consulta histórica.
+
 No histórico e na exportação, `approvalUse` identifica a última aprovação de cada par, data e fonte como `CURRENT` e as aprovações anteriores como `HISTORICAL`. Versões pendentes ou rejeitadas têm valor nulo. O painel permite filtrar por uso antes da paginação. Uma nova revisão pendente ou rejeitada preserva a última aprovação utilizada na conversão por padrão.
 
 A conversão usa uma taxa aprovada da mesma empresa, no par, na data e na fonte informados. Informe o valor de origem como número inteiro textual em unidades monetárias mínimas e as escalas das moedas de origem e destino. Por exemplo, `amountMinor: "100"` com ambas as escalas iguais a 2 representa uma unidade da moeda de origem. Para o exemplo acima, o resultado é `"501"` unidades mínimas da moeda de destino, com arredondamento ao inteiro mais próximo e empates afastados de zero.

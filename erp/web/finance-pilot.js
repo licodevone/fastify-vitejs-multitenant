@@ -29,10 +29,17 @@ export function renderBudgets(container, { data, actor, api, element, field, but
     ])));
   }
   const budgetRow = (budget, center) => {
-    let action = actor.role === "budget_approver" && budget.status !== "APPROVED" ?
-      button("Aprovar", () => openOperationalForm("Aprovar orçamento", `${base}/allocations/${encodeURIComponent(budget.id)}/actions/approve`, [
+    const approval = budget.approvalAction;
+    let action = "—";
+    if (approval?.allowed) {
+      action = button("Aprovar", () => openOperationalForm("Aprovar orçamento", `${base}/allocations/${encodeURIComponent(budget.id)}/actions/approve`, [
         { name: "reason", label: "Justificativa" },
-      ])) : "—";
+      ]));
+    } else if (budget.status === "DRAFT" && approval?.blocker === "BUDGET_SEGREGATION") {
+      action = "A dotação exige aprovação por outra pessoa";
+    } else if (budget.status === "DRAFT" && approval?.blocker === "BUDGET_ACCESS_DENIED") {
+      action = "A dotação aguarda parecer do aprovador de orçamento";
+    }
     if (budget.status === "APPROVED" && ["budget_manager", "budget_approver", "controller"].includes(actor.role)) action = button("Conferir uso",
       () => loadUsage(`${base}/allocations/${encodeURIComponent(budget.id)}/usage`));
     return [center?.name ?? "—", budget.period, budget.status === "APPROVED" ? "Aprovado" : "Em aprovação",
@@ -82,7 +89,7 @@ export function renderBudgets(container, { data, actor, api, element, field, but
       submit.disabled = false;
     }
   }
-  const initial = new URLSearchParams({ limit: "50" });
+  const initial = new URLSearchParams({ limit: "50", approvalAction: "1" });
   form.addEventListener("submit", event => {
     event.preventDefault();
     const params = new URLSearchParams(initial);
@@ -548,7 +555,7 @@ export function renderFixedAssets(container, {
         const postingPath = `${path}/${kind}`;
         detail.textContent = "Consultando contabilizações…";
         try {
-          const registry = await api(postingPath);
+          const registry = await api(`${postingPath}${disposal ? "?reviewActions=1" : ""}`);
           if (selection !== current) return;
           detail.replaceChildren(element("h3", `${label} · ${asset.assetTag}`));
           const alreadyRequested = registry.postings.some(row => row.status !== "REJECTED");
@@ -612,10 +619,17 @@ export function renderFixedAssets(container, {
               });
               actions.append(check);
             }
-            if (!historical && actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
-              for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(command, () => openOperationalForm(
-                `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
-              )));
+            if (!historical && actor.role === "accounting_manager" && posting.status === "PENDING") {
+              for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+                const action = posting.reviewActions?.[decision];
+                if (action?.allowed ?? (!disposal && posting.createdBy !== actor.id)) {
+                  actions.append(button(command, () => openOperationalForm(
+                    `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
+                  )));
+                }
+              }
+              const blocker = posting.reviewActions?.approve.blocker;
+              if (blocker) actions.append(element("p", `Aprovação indisponível. ${blocker.message}`));
             }
             const amount = value => accountingMoney(value, posting.currency);
             const figures = disposal ? [posting.disposalDate, amount(posting.acquisitionMinor), amount(posting.accumulatedMinor), amount(posting.carryingMinor),
@@ -647,9 +661,10 @@ export function renderFixedAssets(container, {
             postingSubmit.disabled = true;
             const params = new URLSearchParams([...new FormData(postingForm)].filter(([, value]) => value));
             const query = params.size ? `?${params}` : "";
+            if (disposal) params.set("reviewActions", "1");
             notice.textContent = "Consultando contabilizações…";
             try {
-              const report = await api(`${postingPath}${query}`);
+              const report = await api(`${postingPath}${params.size ? `?${params}` : ""}`);
               if (selection === current) {
                 show(report, query);
                 notice.textContent = "";

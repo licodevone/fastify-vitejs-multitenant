@@ -298,7 +298,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const publicationPath = '/api/tax-rules/publications';
-  app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), request.query));
+  app.get(publicationPath, async (request, reply) => {
+    const report = await listTaxCatalogPublications(pool, requireActor(request), request.query);
+    if (request.query.reviewAction === '1') reply.header('Cache-Control', 'private, no-store');
+    return report;
+  });
   app.get(`${publicationPath}/export`, async (request, reply) => {
     const report = await exportTaxCatalogPublications(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="publicacoes-catalogo-tributario-teste.json"')

@@ -37,7 +37,7 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
   async function showPublications(rule) {
     const version = ++detailVersion;
     const path = `${base}/publications`;
-    const filters = new URLSearchParams({ ruleVersionId: rule.id });
+    const filters = new URLSearchParams({ ruleVersionId: rule.id, reviewAction: "1" });
     detail.textContent = "Consultando publicações no ambiente de teste…";
     try {
       const registry = await api(`${path}?${filters}`);
@@ -55,13 +55,15 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
       const publicationRow = (row, asOf) => {
         const tools = element("div", undefined, "filter");
         const dossier = element("a", asOf ? "Baixar dossiê da publicação na data de corte em JSON" : "Baixar dossiê atual da publicação em JSON", "secondary");
-        const query = asOf ? `?${new URLSearchParams({ asOf })}` : "";
+        const query = `?${new URLSearchParams({ reviewAction: "1", ...(asOf ? { asOf } : {}) })}`;
         dossier.href = `${path}/${encodeURIComponent(row.id)}/export${query}`;
         tools.append(dossier);
-        if (!asOf && actor.role === "tax_rule_checker" && row.status === "PENDING" && row.createdBy !== actor.id) {
+        if (row.reviewAction?.allowed) {
           for (const [decision, label] of [["confirm", "Confirmar"], ["reject", "Rejeitar"]]) tools.append(button(label, () => openOperationalForm(
             `${label} publicação de teste`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], "", { decision },
           )));
+        } else if (row.reviewAction?.blocker === "TAX_CATALOG_PUBLICATION_SEGREGATION") {
+          tools.append(element("p", "A publicação exige revisão independente."));
         }
         const review = row.reviewedAt ? `${row.reviewedAt.slice(0, 10)} (UTC) · ${row.reviewReason}` : "—";
         return [row.reference, row.evidenceReference, row.regulatoryChangeId ?? "—", labels[row.status], row.reason, review, tools];

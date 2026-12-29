@@ -243,7 +243,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return { record };
   });
 
-  app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request), request.query));
+  app.get('/api/budget/registry', async (request, reply) => {
+    const report = await listBudgetRegistry(pool, requireActor(request), request.query);
+    if (request.query.approvalAction === '1') reply.header('Cache-Control', 'private, no-store');
+    return report;
+  });
   app.get('/api/budget/registry/export', async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool, client => exportBudgetRegistry(client, actor, request.query), { consistentSnapshot: true });
@@ -374,7 +378,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   ]) {
     const path = `/api/assets/:id/${kind}`;
     const module = `asset-${kind}`;
-    app.get(path, async request => list(pool, requireActor(request), request.params.id, request.query));
+    app.get(path, async (request, reply) => {
+      const actor = requireActor(request);
+      const { id } = request.params;
+      if (kind !== 'disposal' || request.query.reviewActions !== '1') return list(pool, actor, id, request.query);
+      const report = await transaction(pool, client => list(client, actor, id, request.query), { consistentSnapshot: true });
+      return reply.header('Cache-Control', 'private, no-store').send(report);
+    });
     app.get(`${path}/:postingId/export`, async (request, reply) => {
       const report = await exportPosting(pool, requireActor(request), request.params.id, request.params.postingId, request.query);
       return reply.header('Content-Disposition', `attachment; filename="dossie-lancamento-${filename}.json"`)

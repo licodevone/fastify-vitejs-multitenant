@@ -17,6 +17,25 @@ function validateCutoff(asOf) {
   }
 }
 
+function validateReviewAction(reviewAction) {
+  if (reviewAction !== undefined && reviewAction !== '1') {
+    fail(400, 'Use reviewAction=1 para consultar a opção de revisão da publicação.', 'INVALID_TAX_CATALOG_PUBLICATION_REVIEW_ACTION');
+  }
+}
+
+function publicationReviewBlocker(actor, record, asOf) {
+  if (asOf !== undefined) return 'TAX_CATALOG_PUBLICATION_HISTORICAL_READ_ONLY';
+  if (actor.role !== 'tax_rule_checker') return 'TAX_CATALOG_PUBLICATION_DENIED';
+  if (record.createdBy === actor.id) return 'TAX_CATALOG_PUBLICATION_SEGREGATION';
+  return record.status === 'PENDING' ? null : 'TAX_CATALOG_PUBLICATION_ALREADY_REVIEWED';
+}
+
+function withReviewAction(actor, publication, reviewAction, asOf) {
+  if (reviewAction === undefined) return publication;
+  const blocker = publicationReviewBlocker(actor, publication, asOf);
+  return { ...publication, reviewAction: { allowed: blocker === null, blocker } };
+}
+
 function publicationProjection(cutoffEnd) {
   const reviewField = field => cutoffEnd
     ? `CASE WHEN publication.reviewed_at >= ${cutoffEnd} THEN NULL ELSE publication.${field} END`
@@ -68,7 +87,7 @@ async function findPublication(db, scopeKeys, id, lock = false) {
 }
 
 async function readTaxCatalogPublications(db, actor, {
-  ruleVersionId, status, regulatoryChangeId, reference, cursor, limit, asOf, reviewedFrom, reviewedTo,
+  ruleVersionId, status, regulatoryChangeId, reference, cursor, limit, asOf, reviewedFrom, reviewedTo, reviewAction,
 } = {}) {
   const params = scope(actor);
   const version = ruleVersionId === undefined ? null : identifier(ruleVersionId).toLowerCase();
@@ -84,6 +103,7 @@ async function readTaxCatalogPublications(db, actor, {
     fail(400, 'Informe uma situação válida para consultar as publicações.', 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
   }
   validateCutoff(asOf);
+  validateReviewAction(reviewAction);
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
     || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido de datas do parecer em UTC.', 'TAX_CATALOG_PUBLICATION_INVALID_REVIEW_RANGE');
@@ -108,9 +128,9 @@ async function readTaxCatalogPublications(db, actor, {
     asOf ?? null, reviewedFrom ?? null, reviewedTo ?? null,
   ]);
   const filters = { ruleVersionId: version,
-    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after, asOf, reviewedFrom, reviewedTo,
+    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after, asOf, reviewedFrom, reviewedTo, reviewAction,
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
-  const publications = rows.slice(0, size);
+  const publications = rows.slice(0, size).map(publication => withReviewAction(actor, publication, reviewAction, asOf));
   const truncated = rows.length > size;
   return { filters, registry: { publications, truncated, ...(truncated ? { nextCursor: publications.at(-1).id } : {}) } };
 }
@@ -124,9 +144,10 @@ export async function exportTaxCatalogPublications(db, actor, selection) {
   return { schemaVersion: 1, filters, ...registry };
 }
 
-export async function exportTaxCatalogPublicationDossier(db, actor, id, { asOf } = {}) {
+export async function exportTaxCatalogPublicationDossier(db, actor, id, { asOf, reviewAction } = {}) {
   const scopeKeys = scope(actor);
   validateCutoff(asOf);
+  validateReviewAction(reviewAction);
   const params = [...scopeKeys, identifier(id)];
   const cutoffEnd = asOf && utcDayEnd('$4');
   if (cutoffEnd) params.push(asOf);
@@ -144,7 +165,8 @@ export async function exportTaxCatalogPublicationDossier(db, actor, id, { asOf }
     FROM selected`, params);
   if (!record) fail(404, 'Publicação não encontrada nesta filial.', 'TAX_CATALOG_PUBLICATION_NOT_FOUND');
   const { linkedRegulatoryChange, ...publication } = record;
-  return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }), publication, linkedRegulatoryChange };
+  return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }),
+    publication: withReviewAction(actor, publication, reviewAction, asOf), linkedRegulatoryChange };
 }
 
 export async function createTaxCatalogPublication(client, actor, input) {
@@ -185,8 +207,9 @@ export async function reviewTaxCatalogPublication(client, actor, id, input) {
   if (!['confirm', 'reject'].includes(input.decision)) fail(400, 'Informe confirmação ou rejeição.', 'INVALID_TAX_CATALOG_REVIEW');
   const reason = text(input.reason, 'a justificativa da revisão', 400);
   const record = await findPublication(client, params, identifier(id), true);
-  if (record.createdBy === actor.id) fail(403, 'A publicação exige revisão independente.', 'TAX_CATALOG_PUBLICATION_SEGREGATION');
-  if (record.status !== 'PENDING') fail(409, 'A publicação já foi revisada.', 'TAX_CATALOG_PUBLICATION_ALREADY_REVIEWED');
+  const blocker = publicationReviewBlocker(actor, record);
+  if (blocker === 'TAX_CATALOG_PUBLICATION_SEGREGATION') fail(403, 'A publicação exige revisão independente.', blocker);
+  if (blocker === 'TAX_CATALOG_PUBLICATION_ALREADY_REVIEWED') fail(409, 'A publicação já foi revisada.', blocker);
   await client.query(`UPDATE erp_tax_catalog_publication SET status = $4, reviewed_by = $5,
       reviewed_at = GREATEST(clock_timestamp(), created_at), review_reason = $6
     WHERE company_id = $1 AND branch_id = $2 AND id = $3`,

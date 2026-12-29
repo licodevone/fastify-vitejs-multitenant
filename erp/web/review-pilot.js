@@ -1192,20 +1192,28 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     const content = element("div");
     content.setAttribute("role", "status");
     const path = `${base}/${encodeURIComponent(quote.id)}/comparison`;
-    details.append(element("summary", "Comparar com aprovação anterior"), content);
+    details.append(element("summary", asOf ? "Comparar com aprovação anterior" : "Comparar e conferir revisão"), content);
     details.addEventListener("toggle", async () => {
       if (!details.open || details.dataset.loaded || details.dataset.loading) return;
       details.dataset.loading = "true";
       content.textContent = "Consultando versões…";
       try {
-        const query = new URLSearchParams(asOf ? { asOf } : {});
-        const { previousApproval, difference } = await api(query.size ? `${path}?${query}` : path);
+        const query = new URLSearchParams({ reviewAction: "1", ...(asOf ? { asOf } : {}) });
+        const { previousApproval, difference, reviewAction } = await api(`${path}?${query}`);
         const download = element("a", "Baixar comparação em JSON", "secondary");
         query.set("download", "1");
         download.href = `${path}?${query}`;
         content.replaceChildren(previousApproval
           ? element("p", `Aprovação v${previousApproval.version} · taxa ${previousApproval.rate} · diferença para v${quote.version} de ${difference}.`)
           : element("p", "Nenhuma aprovação anterior para este par, data e fonte."), download);
+        if (!asOf && reviewAction.allowed) {
+          for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+            content.append(button(title, () => openOperationalForm(`${title} cotação`, `${base}/${encodeURIComponent(quote.id)}/review`,
+              [{ name: "reason", label: "Justificativa" }], "", { decision })));
+          }
+        } else if (!asOf && reviewAction.blocker === "FX_SEGREGATION_REQUIRED") {
+          content.append(element("p", "A revisão exige uma pessoa diferente de quem registrou a cotação."));
+        }
         details.dataset.loaded = "true";
       } catch (error) { content.textContent = error.message; }
       finally { delete details.dataset.loading; }
@@ -1218,10 +1226,6 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     const dossier = element("a", historical ? "Baixar dossiê no corte em JSON" : "Baixar dossiê da cotação em JSON", "secondary");
     dossier.href = `${base}/${encodeURIComponent(quote.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
     actions.append(dossier, versionComparison(quote, asOf));
-    if (!historical && actor.role === "fx_checker" && !["APPROVED", "REJECTED"].includes(quote.status)) {
-      for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
-        () => openOperationalForm(`${title} cotação`, `${base}/${encodeURIComponent(quote.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));
-    }
     return [quote.baseCurrency, quote.quoteCurrency, quote.rateDate, quote.source, quote.rate, quote.version, states[quote.status] ?? quote.status,
       (historical && quote.approvalUse === "CURRENT" ? "Utilizável no corte" : approvalUses[quote.approvalUse]) ?? "—", actions];
   };
