@@ -10,7 +10,7 @@ O painel oferece o download em `GET /api/ops/alerts/export` com os filtros da ú
 
 O filtro `reference` busca um trecho literal da referência sem distinção de maiúsculas. O filtro `ageBand` aceita `UNDER_24H`, `FROM_24H_TO_72H` ou `AT_LEAST_72H`. A fila e o resumo aplicam os filtros antes do limite. A classificação usa a hora de cada consulta, inclusive no download.
 
-A fila e o dossiê exibem `stageAgeHours`, em horas completas desde o registro para um alerta aberto ou desde o reconhecimento para um alerta reconhecido. O valor é nulo após o encerramento. `minStageHours` aceita um inteiro de 0 a 87600 e seleciona alertas ainda pendentes pela idade da etapa vigente antes de calcular o resumo e a página. A exportação da fila preserva esse filtro.
+A fila e o dossiê exibem `stageAgeHours`, em horas completas desde o registro para um alerta aberto ou desde o reconhecimento para um alerta reconhecido. O valor é nulo após o encerramento. `minStageHours` e `maxStageHours` aceitam inteiros de 0 a 87600 e selecionam alertas ainda pendentes pela faixa inclusiva de idade da etapa vigente antes de calcular o resumo e a página. Cada limite é opcional. O painel e a exportação da fila usam os mesmos limites, inclusive no corte histórico.
 
 Quando há mais alertas, a fila retorna `nextCursor`, o UUID do último alerta da página. Use esse valor em `cursor` com os mesmos filtros e `limit` (de 1 a 100, padrão 100). A posição usa o instante de registro e o UUID no banco, inclusive em caso de empate. O painel exporta a página exibida e o resumo continua abrangendo todo o recorte.
 

@@ -3276,7 +3276,8 @@ function renderOperationalAlerts(container) {
     field("resolutionTargetMinutes", "Meta de resolução (min)", { type: "number", min: 1, max: 525600, optional: true }),
     field("resolutionTargetStatus", "Cumprimento da meta", { optional: true, choices: [["", "Todos"], ...Object.entries(targetLabels)] }),
     field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }),
-    field("minStageHours", "Mínimo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }), submit);
+    field("minStageHours", "Mínimo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }),
+    field("maxStageHours", "Máximo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }), submit);
   async function load(params) {
     if (submit.disabled) return;
     submit.disabled = true;

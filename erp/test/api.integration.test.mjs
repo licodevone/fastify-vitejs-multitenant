@@ -6306,6 +6306,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(dateCandidate.dateEvidence.datePosition, datePosition);
   assert.deepEqual(dateCandidate.candidates, [linkedCandidate]);
   assert.deepEqual(await get(`${dateCandidatePath}&download=1`, controller), dateCandidate);
+  const exactDistance = Math.abs(linkedCandidate.daysFromStatement);
+  const exactDistancePath = `${dateCandidatePath}&minDays=${exactDistance}&maxDays=${exactDistance}`;
+  const exactDistanceCandidates = await get(exactDistancePath, controller);
+  assert.equal(exactDistanceCandidates.dateEvidence.minDays, exactDistance);
+  assert.deepEqual(exactDistanceCandidates.candidates, [linkedCandidate]);
+  assert.deepEqual(await get(`${exactDistancePath}&download=1`, controller), exactDistanceCandidates);
   const dateWorklistQuery = new URLSearchParams(statementCoverageQuery);
   dateWorklistQuery.set('candidateDatePosition', datePosition);
   const dateWorklist = await get(`/api/bank/reconciliation-worklist?${dateWorklistQuery}`, treasury);
@@ -6970,6 +6976,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reconciledReturns = await get(`${returnsReviewPath}${returnStateQuery}`, treasury);
   assert.deepEqual(reconciledReturns.returns, [reviewedReturn]);
   assert.deepEqual(await get(`${returnsExportPath}${returnStateQuery}`, treasury), { schemaVersion: 1, ...reconciledReturns });
+  const returnCreditQuery = `${returnStateQuery}&minCreditMinor=${reviewedReturn.creditMinor}&maxCreditMinor=${reviewedReturn.creditMinor}`;
+  const returnCreditPage = await get(`${returnsReviewPath}${returnCreditQuery}`, treasury);
+  assert.deepEqual(returnCreditPage.returns, [reviewedReturn]);
+  assert.equal(returnCreditPage.minCreditMinor, reviewedReturn.creditMinor);
+  assert.deepEqual(await get(`${returnsExportPath}${returnCreditQuery}`, treasury), { schemaVersion: 1, ...returnCreditPage });
   const returnsWithoutLotsQuery = `${returnStateQuery}&lotStockStatus=NO_LOT`;
   const returnsWithoutLots = await get(`${returnsReviewPath}${returnsWithoutLotsQuery}`, treasury);
   assert.equal(returnsWithoutLots.lotStockStatus, 'NO_LOT');
@@ -11823,6 +11834,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${transferPath}/export?${inboundTransferQuery}`, receivingWarehouse), {
     schemaVersion: 1, filters: { status: 'RECEIVED', reference: 'MT-LOTE-01', limit: 1, direction: 'INBOUND' }, ...inboundTransfers,
   });
+  const originBranch = inboundTransfers.transfers[0].originBranchId;
+  const incomingFromOrigin = `${inboundTransferQuery}&${new URLSearchParams({ counterpartyBranchId: originBranch })}`;
+  const incomingFromOriginPage = await get(`${transferPath}?${incomingFromOrigin}`, receivingWarehouse);
+  assert.deepEqual(incomingFromOriginPage, inboundTransfers);
+  assert.equal((await get(`${transferPath}/export?${incomingFromOrigin}`, receivingWarehouse)).filters.counterpartyBranchId, originBranch);
   const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
   const filteredCustody = await get('/api/stock/transferred-lots?sku=kit', receivingWarehouse);
   assert.deepEqual(filteredCustody.lots, custody.lots.filter(row => row.sku === 'KIT'));
@@ -12716,12 +12732,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const operationalAlertDiagnosis = await get(operationalAlertDiagnosisPath, controller);
   assert.deepEqual(operationalAlertDiagnosis.alert.alertActions,
     { acknowledge: { allowed: false, blocker: 'OPERATIONAL_ALERT_STATE' }, close: { allowed: true, blocker: null } });
-  const alertStageQuery = '?status=ACKNOWLEDGED&reference=ops-piloto-01&minStageHours=0';
+  const alertStageQuery = '?status=ACKNOWLEDGED&reference=ops-piloto-01&minStageHours=0&maxStageHours=0';
   const alertStage = await get(`${operationalAlertsPath}${alertStageQuery}`, technicalActor);
   assert.equal(alertStage.alerts[0].id, observedAlert.json().alert.id);
   assert.equal(alertStage.alerts[0].stageAgeHours, 0);
   assert.deepEqual(await get(`${operationalAlertsPath}/export${alertStageQuery}`, technicalActor), {
-    schemaVersion: 1, ...alertStage, filters: { status: 'ACKNOWLEDGED', reference: 'ops-piloto-01', minStageHours: 0, limit: 100 },
+    schemaVersion: 1, ...alertStage, filters: { status: 'ACKNOWLEDGED', reference: 'ops-piloto-01', minStageHours: 0, maxStageHours: 0, limit: 100 },
   });
   const closedAlert = await post(controller, `${operationalAlertPath}/close`, { reason: 'Fila normalizada', evidenceReference: 'OBS-OP-02' });
   const observedAlertDay = observedAlert.json().alert.createdAt.slice(0, 10);

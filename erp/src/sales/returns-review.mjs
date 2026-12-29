@@ -234,6 +234,8 @@ const query = `${reviewedQuery('$12::text', {
     AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE zone))
     AND ($18::text IS NULL OR progress = $18)
     AND ($19::text IS NULL OR reconciliation_status = $19)
+    AND ($29::numeric IS NULL OR (document->>'amountMinor')::numeric >= $29)
+    AND ($30::numeric IS NULL OR (document->>'amountMinor')::numeric <= $30)
     AND ($12::text IS NULL OR ${matchesReturnItem('$25::text', '$26::text')}) AS included
   FROM classified
 ), issue_scope AS (
@@ -513,10 +515,19 @@ function returnItemCode(value, label) {
 
 export async function listSalesReturnsReview(db, actor, {
   from, to, currency, exception, orderId, returnId, refundId, refundFrom, refundTo,
+  minCreditMinor, maxCreditMinor,
   refundProgress, refundReconciliationStatus, lotStockStatus, lotStockBreakdown, sku, lotCode, cursor, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
+  for (const bound of [minCreditMinor, maxCreditMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || !/^(0|[1-9][0-9]{0,29})$/.test(bound) || bound.trim() !== bound)) {
+      fail(400, 'Informe limites inteiros de até 30 dígitos em unidades monetárias mínimas.', 'SALES_RETURN_REVIEW_INVALID_CREDIT_RANGE');
+    }
+  }
+  if (minCreditMinor !== undefined && maxCreditMinor !== undefined && BigInt(minCreditMinor) > BigInt(maxCreditMinor)) {
+    fail(400, 'O crédito mínimo deve ser menor ou igual ao máximo.', 'SALES_RETURN_REVIEW_INVALID_CREDIT_RANGE');
+  }
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
     || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (exception !== undefined && !exceptions.has(exception))
@@ -539,7 +550,7 @@ export async function listSalesReturnsReview(db, actor, {
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
     refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null, lotStockStatus ?? null,
-    itemSku ?? null, itemLot ?? null, lotStockBreakdown === '1', false]);
+    itemSku ?? null, itemLot ?? null, lotStockBreakdown === '1', false, minCreditMinor ?? null, maxCreditMinor ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -547,6 +558,7 @@ export async function listSalesReturnsReview(db, actor, {
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(returnId === undefined ? {} : { returnId }), ...(refundId === undefined ? {} : { refundId }),
     ...(refundFrom === undefined ? {} : { refundFrom }), ...(refundTo === undefined ? {} : { refundTo }),
+    ...(minCreditMinor === undefined ? {} : { minCreditMinor }), ...(maxCreditMinor === undefined ? {} : { maxCreditMinor }),
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
     ...(lotStockStatus === undefined ? {} : { lotStockStatus }),
@@ -695,7 +707,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
       null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, itemSku ?? null, itemLot ?? null, false,
-      invoiceQuantityEvidence === '1']);
+      invoiceQuantityEvidence === '1', null, null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);

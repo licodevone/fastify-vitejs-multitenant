@@ -26,6 +26,9 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(listSalesReturnsReview(null, actor, { refundFrom: '2026-02-30' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { refundFrom: '2026-12-22', refundTo: '2026-12-21' }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  for (const selection of [{ minCreditMinor: '1.5' }, { maxCreditMinor: '20\n' }, { minCreditMinor: '20', maxCreditMinor: '10' }]) {
+    await assert.rejects(listSalesReturnsReview(null, actor, selection), { code: 'SALES_RETURN_REVIEW_INVALID_CREDIT_RANGE' });
+  }
   await assert.rejects(listSalesReturnsReview(null, actor, { cursor: 'invalido' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const invalidInstant = Buffer.from(JSON.stringify(['2026-02-30T00:00:00.000000Z', randomUUID(), 'DEV-1'])).toString('base64url');
   await assert.rejects(listSalesReturnsReview(null, actor, { cursor: invalidInstant }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
@@ -124,6 +127,15 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.deepEqual(report.orderSummary, [{ orderId: originalOrder, currency: 'BRL', returnCount: '2', creditMinor: '9007199254741011',
     pendingRefundMinor: '145', reconciledRefundMinor: '100', residualCreditMinor: '9007199254740766', noRefundCount: '0', partialRefundCount: '1', fullRefundCount: '1' }]);
   assert.equal(report.returns[0].orderId, originalOrder);
+  const highCredit = { ...filters, minCreditMinor: '9007199254740991', maxCreditMinor: '9007199254740991' };
+  const highCreditPage = await listSalesReturnsReview(db, actor, highCredit);
+  assert.deepEqual(highCreditPage.returns, report.returns);
+  assert.equal(highCreditPage.summary[0].creditMinor, '9007199254740991');
+  assert.equal(highCreditPage.summary[0].returnCount, '1');
+  assert.equal(highCreditPage.truncated, false);
+  assert.deepEqual(await exportSalesReturnsReview(db, actor, highCredit), { schemaVersion: 1, ...highCreditPage });
+  assert.deepEqual((await listSalesReturnsReview(db, actor, { ...filters, maxCreditMinor: '20' })).summary
+    .map(({ creditMinor, returnCount }) => [creditMinor, returnCount]), [['30', '2']]);
   assert.equal(report.returns[0].lotInspectionReference, 'CONF-1');
   assert.deepEqual(report.returns[0].items.map(item => [item.sku, item.lotCode, item.quantity]), [['A', 'LOTE-1', '2'], ['B', null, '1']]);
   assert.deepEqual(report.returns[0].lotStockEvidence, [{ sku: 'A', lotCode: 'LOTE-1', expectedQuantity: '2',

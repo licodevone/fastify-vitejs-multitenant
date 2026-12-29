@@ -518,6 +518,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Localização. A fila de evidências Brasil–Portugal filtra pelo valor capturado na conferência de teste, inclusive em consultas históricas.
 - RH. O cadastro filtra colaboradores pela posição da lotação vigente no dia consultado.
 
+- Vendas. A conferência de devoluções filtra pelo crédito comercial em faixa inclusiva e preserva os reembolsos associados.
+- Estoque. A fila de transferências filtra pela filial de origem nas entradas e pela filial de destino nas saídas.
+- Operação técnica. A fila de alertas pode ser consultada por faixa inclusiva de horas completas na etapa atual.
+- Tesouraria. A busca de documentos para conciliação filtra pela faixa de distância em dias entre o documento e a linha de extrato. O recorte vale também para linhas concorrentes.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

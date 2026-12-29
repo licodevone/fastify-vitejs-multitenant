@@ -1263,8 +1263,11 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const filters = element("form", undefined, "filter");
   const search = element("button", "Consultar transferências", "secondary");
   search.type = "submit";
+  const counterpartyField = field("counterpartyBranchId", "Outra filial da transferência", { optional: true, choices: [["", "Todas"]] });
+  const counterpartySelect = counterpartyField.querySelector("select");
   filters.append(field("status", "Situação da transferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("direction", "Sentido na filial", { optional: true, choices: [["", "Entrada e saída"], ["INBOUND", "Entrada"], ["OUTBOUND", "Saída"]] }),
+    counterpartyField,
     field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("minTransitHours", "Mínimo de horas em trânsito", { optional: true, type: "number", min: 0, max: 87600 }),
     field("eventAction", "Ocorrência", { optional: true, choices: [["", "Todas"], ["dispatch", "Expedição"],
@@ -1301,6 +1304,13 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       const [{ branches, transfers, total, nextCursor, asOf }, custody, releaseRegistry] = await Promise.all([
         api(`${path}?${query}`), ...(historical ? [] : [api(`${custodyPath}?${custodyQuery}`), api(releasePath)]),
       ]);
+      const selectedBranch = counterpartySelect.value;
+      counterpartySelect.replaceChildren(...[["", "Todas"], ...branches.map(branch => [branch.id, branch.name])].map(([value, name]) => {
+        const option = element("option", name);
+        option.value = value;
+        return option;
+      }));
+      counterpartySelect.value = selectedBranch;
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
         const evidenceQuery = new URLSearchParams({ movementCheck: "1", workflowActions: "1", ...(asOf ? { asOf } : {}) });

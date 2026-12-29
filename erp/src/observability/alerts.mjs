@@ -91,7 +91,7 @@ function describeAlertActions(actor, alert, asOf) {
 
 async function readOperationalAlerts(db, actor, {
   status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, closedFrom, closedTo,
-  acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes, resolutionTargetStatus, asOf, alertActions, cursor, limit = pageSize,
+  acknowledgedFrom, acknowledgedTo, maxStageHours, resolutionTargetMinutes, resolutionTargetStatus, asOf, alertActions, cursor, limit = pageSize,
 } = {}) {
   const params = scope(actor);
   validateAlertCutoff(asOf);
@@ -136,6 +136,11 @@ async function readOperationalAlerts(db, actor, {
   if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 87600)) {
     fail(400, 'Informe um mínimo de 0 a 87600 horas completas na etapa.', 'INVALID_OPERATIONAL_ALERT_MIN_STAGE_HOURS');
   }
+  const maximum = typeof maxStageHours === 'string' && /^(?:0|[1-9]\d{0,4})$/.test(maxStageHours) && maxStageHours.trim() === maxStageHours
+    ? Number(maxStageHours) : maxStageHours;
+  if (maximum !== undefined && (!Number.isInteger(maximum) || maximum < (minimum ?? 0) || maximum > 87600)) {
+    fail(400, 'Informe um máximo de até 87600 horas completas na etapa e igual ou maior que o mínimo.', 'INVALID_OPERATIONAL_ALERT_MAX_STAGE_HOURS');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !idPattern.test(cursor))) {
     fail(400, 'Informe um cursor válido para a fila de alertas.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
   }
@@ -171,6 +176,7 @@ async function readOperationalAlerts(db, actor, {
         AND ($5::text IS NULL OR severity = $5)
         AND ($8::text IS NULL OR "ageBand" = $8)
         AND ($10::int IS NULL OR "stageAgeHours" >= $10)
+        AND ($21::int IS NULL OR "stageAgeHours" <= $21)
     ), filtered AS (
       SELECT * FROM eligible WHERE $17::text IS NULL
         OR ($17 = 'WITHIN' AND resolution_minutes <= $16)
@@ -223,7 +229,7 @@ async function readOperationalAlerts(db, actor, {
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
   [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null, minimum ?? null,
     createdFrom ?? null, createdTo ?? null, closedFrom ?? null, closedTo ?? null, closureDated, target ?? null,
-    resolutionTargetStatus ?? null, asOf ?? null, acknowledgedFrom ?? null, acknowledgedTo ?? null]);
+    resolutionTargetStatus ?? null, asOf ?? null, acknowledgedFrom ?? null, acknowledgedTo ?? null, maximum ?? null]);
   if (!report.cursorFound) fail(400, 'Informe um cursor de alerta do recorte desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
   const alerts = report.alerts.slice(0, size).map(({ resolutionTargetStatus, ...alert }) => ({
     ...alert, createdAt: new Date(alert.createdAt), ...(target === undefined ? {} : { resolutionTargetStatus }),
@@ -231,7 +237,7 @@ async function readOperationalAlerts(db, actor, {
   }));
   const truncated = report.alerts.length > size;
   const filters = { status: status ?? null, limit: size,
-    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo,
+    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, maxStageHours: maximum, createdFrom, createdTo,
       closedFrom, closedTo, acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes: target, resolutionTargetStatus, asOf, alertActions,
       cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };

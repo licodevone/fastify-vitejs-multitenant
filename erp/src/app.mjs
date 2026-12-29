@@ -279,7 +279,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
-    reference: query.reference, ageBand: query.ageBand, minStageHours: query.minStageHours,
+    reference: query.reference, ageBand: query.ageBand, minStageHours: query.minStageHours, maxStageHours: query.maxStageHours,
     createdFrom: query.createdFrom, createdTo: query.createdTo, closedFrom: query.closedFrom, closedTo: query.closedTo,
     acknowledgedFrom: query.acknowledgedFrom, acknowledgedTo: query.acknowledgedTo,
     resolutionTargetMinutes: query.resolutionTargetMinutes, resolutionTargetStatus: query.resolutionTargetStatus, asOf: query.asOf,

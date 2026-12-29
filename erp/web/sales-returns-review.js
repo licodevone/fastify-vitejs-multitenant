@@ -34,6 +34,8 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     field('sku', 'SKU devolvido (exato)', { maxLength: 80, optional: true }),
     field('lotCode', 'Código do lote devolvido (exato)', { maxLength: 80, optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
+    field('minCreditMinor', 'Crédito mínimo em unidades monetárias mínimas', { inputMode: 'numeric', maxLength: 30, optional: true }),
+    field('maxCreditMinor', 'Crédito máximo em unidades monetárias mínimas', { inputMode: 'numeric', maxLength: 30, optional: true }),
     field('exception', 'Pendência', { choices: exceptionChoices, optional: true }),
     field('lotStockStatus', 'Conferência física dos lotes', { optional: true, choices: [['', 'Todas'], ...Object.entries(lotStockLabels)] }),
     ...refundStatusFields(field), submit);

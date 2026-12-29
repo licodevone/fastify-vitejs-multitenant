@@ -205,6 +205,16 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.equal(nextStage.filters.minStageHours, 80);
   assert.equal(nextStage.alerts.length, 1);
   assert.deepEqual(nextStage.summary, stagePage.summary);
+  const boundedStage = { ...longOpen, maxStageHours: '80' };
+  const boundedStagePage = await listOperationalAlerts(db, controller, boundedStage);
+  assert.deepEqual(boundedStagePage, stagePage);
+  const boundedStageExport = await exportOperationalAlerts(db, controller, { ...boundedStage, cursor: boundedStagePage.nextCursor });
+  assert.deepEqual(boundedStageExport, { ...nextStage, filters: { ...nextStage.filters, maxStageHours: 80 } });
+  assert.deepEqual((await listOperationalAlerts(db, controller, { ...criticalScope, maxStageHours: '79' })).alerts, []);
+  assert.deepEqual((await listOperationalAlerts(db, controller, { status: 'CLOSED', maxStageHours: '80' })).alerts, []);
+  for (const filters of [{ maxStageHours: '80\n' }, { maxStageHours: 87601 }, { minStageHours: 80, maxStageHours: 79 }]) {
+    await assert.rejects(listOperationalAlerts(null, controller, filters), { code: 'INVALID_OPERATIONAL_ALERT_MAX_STAGE_HOURS' });
+  }
   assert.deepEqual(await listOperationalAlerts(db, controller, { minStageHours: 81 }), empty);
   const oldestOpen = stagePage.alerts[0];
   assert.equal((await act(controller, oldestOpen.id, acknowledge)).stageAgeHours, 0);

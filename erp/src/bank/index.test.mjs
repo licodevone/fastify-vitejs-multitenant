@@ -1185,6 +1185,13 @@ test('candidatos de conciliação filtram o pedido e a referência literal antes
   assert.deepEqual(near.candidates.map(row => [row.reference, row.documentOn, row.daysFromStatement]),
     [['DIA-EXATO', '2026-12-20', 0], ['DIA-SEGUINTE', '2026-12-21', 1], ['DIA-ANTERIOR', '2026-12-19', -1]]);
   assert.deepEqual((await match({ documentId: dateOrder, maxDays: '0' })).candidates.map(row => row.reference), ['DIA-EXATO']);
+  const oneDayBand = await match({ documentId: dateOrder, minDays: '1', maxDays: '1', competingLines: '1' });
+  assert.deepEqual(oneDayBand.candidates.map(row => [row.reference, row.daysFromStatement]),
+    [['DIA-SEGUINTE', 1], ['DIA-ANTERIOR', -1]]);
+  assert.equal(oneDayBand.dateEvidence.minDays, 1);
+  assert.equal(oneDayBand.dateEvidence.candidateCount, '2');
+  assert.deepEqual((await match({ documentId: dateOrder, minDays: '1', datePosition: 'SAME_DAY' })).candidates, []);
+  await assert.rejects(match({ minDays: '2', maxDays: '1' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_DATE_WINDOW' });
   assert.equal((await match({ documentId: dateOrder, dateEvidence: '1' })).candidates.at(-1).documentOn, null);
   for (const [datePosition, expected] of [['BEFORE', 'DIA-ANTERIOR'], ['SAME_DAY', 'DIA-EXATO'], ['AFTER', 'DIA-SEGUINTE']]) {
     const report = await match({ documentId: dateOrder, datePosition });
@@ -1396,6 +1403,9 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     const sharedDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id,
       { through: asOf, maxDays: '1', competition: 'SHARED' });
     assert.deepEqual(sharedDetails, { ...competing, competition: 'SHARED' });
+    const oneDayCompetition = await listBankStatementMatchCandidates(client, controller, firstPending.id,
+      { through: asOf, minDays: '1', maxDays: '1', competition: 'SHARED' });
+    assert.deepEqual(oneDayCompetition, { ...sharedDetails, dateEvidence: { ...sharedDetails.dateEvidence, minDays: 1 } });
     const exclusiveDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id,
       { through: asOf, maxDays: '1', competition: 'EXCLUSIVE' });
     assert.deepEqual(exclusiveDetails.candidates, []);

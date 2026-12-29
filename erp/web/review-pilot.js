@@ -679,6 +679,7 @@ function renderBankMatchCandidates(entry, context, targetDocument,
   search.type = "submit";
   form.append(field("reference", "Referência do pagamento, recebimento ou reembolso", { optional: true, maxLength: 120 }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }),
+    field("minDays", "Distância mínima em dias da data do extrato", { optional: true, type: "number", min: 0, max: 366 }),
     field("maxDays", "Distância máxima em dias da data do extrato",
       { optional: true, type: "number", min: 0, max: 366, value: maxDays ?? "" }),
     field("datePosition", "Data do documento em relação ao extrato",
@@ -694,7 +695,7 @@ function renderBankMatchCandidates(entry, context, targetDocument,
   const targetSearch = targetDocument && button(`Buscar documento ${targetDocument.reference}`, () => {
     const query = new URLSearchParams({ ...targetDocument, referenceMode: "EXACT" });
     const filters = new FormData(form);
-    for (const key of ["maxDays", "datePosition", "competition"]) {
+    for (const key of ["minDays", "maxDays", "datePosition", "competition"]) {
       if (filters.get(key)) query.set(key, filters.get(key));
     }
     return load(query);

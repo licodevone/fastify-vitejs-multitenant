@@ -45,9 +45,9 @@ const projection = ({ filterEvents = false, movementCheck = false } = {}) => `SE
       jsonb_agg(jsonb_build_object('action', action, 'reason', reason, 'actorId', actor_id, 'occurredAt', occurred_at)
         || CASE WHEN action = 'receive' THEN jsonb_build_object('receiptReference', reference, 'items', items) ELSE '{}'::jsonb END
         ORDER BY sequence) AS history
-      ${filterEvents ? `, bool_or(($13::text IS NULL OR action = $13)
-        AND ($14::date IS NULL OR occurred_at >= ($14::date::timestamp AT TIME ZONE 'UTC'))
-        AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE 'UTC'))) AS event_matched` : ''}
+      ${filterEvents ? `, bool_or(($14::text IS NULL OR action = $14)
+        AND ($15::date IS NULL OR occurred_at >= ($15::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($16::date IS NULL OR occurred_at < (($16::date + 1)::timestamp AT TIME ZONE 'UTC'))) AS event_matched` : ''}
     FROM (
       SELECT action, reason, actor_id, occurred_at, NULL::text AS reference,
         CASE WHEN action = 'receive' THEN transfer.items END AS items,
@@ -107,7 +107,7 @@ function validateCutoff(asOf) {
 }
 
 async function readStockTransfers(db, actor, {
-  status, sku, lotCode, reference, direction, cursor, limit, minTransitHours, asOf, eventAction, eventFrom, eventTo,
+  status, sku, lotCode, reference, direction, counterpartyBranchId, cursor, limit, minTransitHours, asOf, eventAction, eventFrom, eventTo,
 } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   validateCutoff(asOf);
@@ -117,6 +117,7 @@ async function readStockTransfers(db, actor, {
   if (direction !== undefined && !['INBOUND', 'OUTBOUND'].includes(direction)) {
     fail(400, 'Selecione transferências de entrada ou saída da filial.', 'INVALID_STOCK_TRANSFER_DIRECTION');
   }
+  const counterparty = counterpartyBranchId === undefined ? undefined : requiredText(counterpartyBranchId, 'a outra filial da transferência', 160);
   if (eventAction !== undefined && !transitions.has(eventAction)) {
     fail(400, 'Selecione uma ocorrência válida da transferência.', 'INVALID_STOCK_TRANSFER_EVENT_ACTION');
   }
@@ -156,6 +157,8 @@ async function readStockTransfers(db, actor, {
       )) AND ($7::text IS NULL OR strpos(lower(transfer.reference), lower($7)) > 0)
       AND ($8::text IS NULL OR ($8 = 'INBOUND' AND transfer.destination_branch_id = $2)
         OR ($8 = 'OUTBOUND' AND transfer.origin_branch_id = $2))
+      AND ($13::text IS NULL OR (transfer.origin_branch_id = $2 AND transfer.destination_branch_id = $13)
+        OR (transfer.destination_branch_id = $2 AND transfer.origin_branch_id = $13))
       AND ($11::int IS NULL OR (events.dispatched AND jsonb_array_length(balance.remaining) > 0
         AND events.dispatched_at <= coalesce(bounds.ends_at - interval '1 microsecond', statement_timestamp()) - $11::int * interval '1 hour'))
       ${filterEvents ? 'AND events.event_matched' : ''}
@@ -167,13 +170,14 @@ async function readStockTransfers(db, actor, {
         CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
       LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
     [...params, status ?? null, size + 1, itemSku ?? null, itemLot ?? null, term ?? null, direction ?? null, anchor ?? null, paged,
-      minimumHours ?? null, asOf ?? null, ...(filterEvents ? [eventAction ?? null, eventFrom ?? null, eventTo ?? null] : [])]),
+      minimumHours ?? null, asOf ?? null, counterparty ?? null, ...(filterEvents ? [eventAction ?? null, eventFrom ?? null, eventTo ?? null] : [])]),
   ]);
   if (!records.rows[0].cursorFound) fail(400, 'Use um cursor de transferência visível nesta filial.', 'INVALID_STOCK_TRANSFER_CURSOR');
   const transfers = records.rows[0].id ? records.rows.slice(0, size).map(({ cursorFound, total, ...transfer }) => transfer) : [];
   const truncated = records.rows.length > size;
   const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ sku: itemSku, lotCode: itemLot, reference: term,
-    direction, cursor: anchor, limit: limit === undefined ? undefined : size, minTransitHours: minimumHours, asOf, eventAction, eventFrom, eventTo })
+    direction, counterpartyBranchId: counterparty, cursor: anchor, limit: limit === undefined ? undefined : size,
+    minTransitHours: minimumHours, asOf, eventAction, eventFrom, eventTo })
     .filter(([, value]) => value !== undefined)) };
   return { filters, registry: { branches: destinations.rows, transfers, truncated,
     ...(asOf === undefined ? {} : { asOf }),

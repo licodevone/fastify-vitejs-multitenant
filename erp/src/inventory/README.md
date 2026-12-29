@@ -48,6 +48,8 @@ Use `direction=INBOUND|OUTBOUND` para selecionar as entradas ou saídas da filia
 
 Use `minTransitHours` para selecionar transferências com saldo a receber a partir de um mínimo de 0 a 87.600 horas completas desde a expedição, inclusive. Recebimentos parciais preservam a data original da expedição. O painel, a contagem paginada e o JSON aplicam o mesmo filtro à situação registrada no instante de cada consulta.
 
+Use `counterpartyBranchId` para selecionar a outra filial da transferência. O filtro usa a origem nas entradas e o destino nas saídas. Pode ser combinado com o sentido, a situação, o corte histórico e os demais filtros. O painel oferece as outras filiais da empresa e o JSON registra a filial selecionada. Uma filial sem transferências visíveis retorna um recorte vazio.
+
 O dossiê individual da transferência está disponível no painel e em `GET /api/stock/transfers/:id/export`. O JSON versionado contém os itens enviados, recebidos e pendentes, o histórico e as referências de recebimento. A origem pode consultar o dossiê desde o rascunho. O destino ganha acesso após a expedição.
 
 Use `workflowActions=1` para consultar as etapas disponíveis para o perfil da sessão. A conferência considera a filial, a situação da transferência e a separação entre expedição e recebimento. O dossiê histórico bloqueia as ações. O comando valida o saldo e os lotes na expedição e os itens, as quantidades e a referência no recebimento.

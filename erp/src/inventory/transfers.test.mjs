@@ -216,6 +216,13 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     const receiveEvent = { ...partialSelection, eventAction: 'receive', eventFrom: '2000-12-20', eventTo: '2000-12-20' };
     assert.deepEqual(await listStockTransfers(db, target, receiveEvent), partial);
     assert.deepEqual(await exportStockTransfers(db, target, receiveEvent), { schemaVersion: 1, filters: receiveEvent, ...partial });
+    const branchEvent = { ...receiveEvent, direction: 'INBOUND', counterpartyBranchId: ' main ' };
+    assert.deepEqual(await listStockTransfers(db, target, branchEvent), partial);
+    assert.deepEqual(await exportStockTransfers(db, target, branchEvent), {
+      schemaVersion: 1, filters: { ...branchEvent, counterpartyBranchId: 'main' }, ...partial,
+    });
+    assert.equal((await listStockTransfers(db, target, { ...branchEvent, counterpartyBranchId: 'other' })).total, '0');
+    assert.equal((await listStockTransfers(db, target, { ...branchEvent, counterpartyBranchId: 'external' })).total, '0');
     const { asOf, status, ...currentSelection } = receiveEvent;
     assert.equal((await listStockTransfers(db, target, currentSelection)).transfers[0].status, 'RECEIVED');
     assert.equal((await listStockTransfers(db, target, { ...receiveEvent, eventAction: 'dispatch' })).total, '0');
@@ -268,6 +275,11 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.equal(nextOutbound.nextCursor, null);
     assert.equal(nextOutbound.transfers.at(-1).id, mixed.id);
     assert.equal(new Set([...outbound.transfers, ...nextOutbound.transfers].map(row => row.id)).size, 102);
+    const outboundTo = { ...outboundFilters, counterpartyBranchId: 'target' };
+    assert.deepEqual(await listStockTransfers(db, controller, outboundTo), outbound);
+    assert.deepEqual(await listStockTransfers(db, controller, { ...outboundTo, cursor: outbound.nextCursor }), nextOutbound);
+    assert.equal((await listStockTransfers(db, controller, { ...outboundTo, counterpartyBranchId: 'main' })).total, '0');
+    await assert.rejects(listStockTransfers(null, controller, { ...outboundTo, counterpartyBranchId: '  ' }), { code: 'INVALID_STOCK_TRANSFER' });
     assert.deepEqual(await exportStockTransfers(db, controller, { ...outboundFilters, cursor: outbound.nextCursor.toUpperCase() }), {
       schemaVersion: 1, filters: { status: 'DRAFT', direction: 'OUTBOUND', limit: 100, cursor: outbound.nextCursor }, ...nextOutbound,
     });

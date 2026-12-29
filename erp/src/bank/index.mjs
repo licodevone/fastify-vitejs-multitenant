@@ -1315,7 +1315,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
 }
 
 export async function listBankStatementMatchCandidates(db, actor, statementEntryId, {
-  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through, competingLines, competition, datePosition,
+  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, minDays, maxDays, through, competingLines, competition, datePosition,
 } = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
@@ -1334,8 +1334,10 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     fail(400, 'Informe uma origem válida para a busca de documentos.', 'INVALID_BANK_MATCH_CANDIDATE_SOURCE');
   }
   if ((dateEvidence !== undefined && dateEvidence !== '1')
-    || (maxDays !== undefined && (typeof maxDays !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(maxDays) || Number(maxDays) > 366))) {
-    fail(400, 'Use dateEvidence=1 ou uma distância de 0 a 366 dias.', 'INVALID_BANK_MATCH_CANDIDATE_DATE_WINDOW');
+    || [minDays, maxDays].some(bound => bound !== undefined
+      && (typeof bound !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(bound) || bound.trim() !== bound || Number(bound) > 366))
+    || (minDays !== undefined && maxDays !== undefined && Number(minDays) > Number(maxDays))) {
+    fail(400, 'Use dateEvidence=1 ou uma faixa crescente de 0 a 366 dias.', 'INVALID_BANK_MATCH_CANDIDATE_DATE_WINDOW');
   }
   if (through !== undefined && !isBusinessDate(through)) {
     fail(400, 'Informe uma data final válida para os candidatos.', 'INVALID_BANK_MATCH_CANDIDATE_CUTOFF');
@@ -1350,11 +1352,12 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     fail(400, 'Selecione uma posição válida da data do documento em relação ao extrato.', 'INVALID_BANK_MATCH_CANDIDATE_DATE_POSITION');
   }
   const includeCompetition = competingLines === '1' || competition !== undefined;
-  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined || datePosition !== undefined || includeCompetition;
+  const includeDates = dateEvidence === '1' || minDays !== undefined || maxDays !== undefined || through !== undefined || datePosition !== undefined || includeCompetition;
   const competingPredicate = `other.company_id = $1 AND other.branch_id = $2 AND other.id <> target.id
     AND (other.currency, other.direction, other.amount_minor) = (target.currency, target.direction, target.amount_minor)
     AND other.matched_purchase_id IS NULL AND other.matched_sale_id IS NULL
     AND ($8::integer IS NULL OR abs(candidate."documentOn"::date - other.posted_on) <= $8)
+    AND ($11::integer IS NULL OR abs(candidate."documentOn"::date - other.posted_on) >= $11)
     AND ($9::date IS NULL OR other.posted_on <= $9)
     AND (${matchesCandidateDatePosition('candidate."documentOn"::date - other.posted_on', '$10')})`;
   const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
@@ -1402,6 +1405,7 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
       ) document_date
     ), eligible AS (
       SELECT * FROM dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)
+        AND ($11::integer IS NULL OR abs("daysFromStatement") >= $11)
         AND ($9::date IS NULL OR "documentOn"::date <= $9)
         AND (${matchesCandidateDatePosition('"daysFromStatement"', '$10')})
     )` : ''}, numbered AS (
@@ -1410,7 +1414,7 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
       FROM ${includeDates ? 'eligible' : 'selected'} candidate
       ${competition === undefined ? '' : `WHERE EXISTS (
         SELECT 1 FROM erp_bank_statement_entry other CROSS JOIN target WHERE ${competingPredicate}
-      ) = $11::boolean`}
+      ) = $12::boolean`}
     ), page AS (
       SELECT candidate.*${includeCompetition ? `, coalesce(competing.lines, '[]') AS "competingLines",
         coalesce(competing.total, '0') AS "competingLineCount"` : ''}
@@ -1437,10 +1441,11 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
     ${includeDates ? `, jsonb_build_object('statementOn', to_char(posted_on, 'YYYY-MM-DD'), 'timeZone', zone,
       'maxDays', $8::integer, 'candidateCount', (SELECT count(*)::text FROM numbered)
+      ${minDays === undefined ? '' : ", 'minDays', $11::integer"}
       ${datePosition === undefined ? '' : ", 'datePosition', $10::text"}
       ${through === undefined ? '' : ", 'through', to_char($9::date, 'YYYY-MM-DD')"}) AS "dateEvidence"` : ''}
     FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term, source ?? null, referenceMode === 'EXACT',
-    ...(includeDates ? [maxDays ?? null, through ?? null, datePosition ?? null] : []),
+    ...(includeDates ? [maxDays ?? null, through ?? null, datePosition ?? null, minDays ?? null] : []),
     ...(competition === undefined ? [] : [competition === 'SHARED'])]);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   return competition === undefined ? report : { ...report, competition };
