@@ -15,6 +15,8 @@ Compras e Vendas produzem partidas dobradas dentro da operação de origem. O ra
   Com `currency`, use `minPostingMinor` ou `maxPostingMinor` para filtrar pela soma dos débitos do lançamento inteiro. Os limites inclusivos aceitam até 30 dígitos em unidades monetárias mínimas. O filtro por conta seleciona os lançamentos que incluem a conta. O cálculo do valor e a exportação consideram todas as partidas de cada lançamento selecionado.
 
   `documentId` filtra pelo UUID completo do documento. `entryKind` aceita `UNREVERSED` para originais sem estorno até a competência consultada, `REVERSED` para originais estornados até essa competência e `REVERSAL` para os próprios estornos registrados no mês. Os filtros se aplicam às partidas completas dos lançamentos e aos totais do recorte no painel e no JSON.
+
+  `asOf=AAAA-MM-DD` limita os lançamentos e os estornos usados na classificação ao fim da data em UTC, pela data de ocorrência no razão. Combine esse corte com a competência e os outros filtros. Por exemplo, um original com estorno ocorrido após a data de corte aparece em `UNREVERSED`. O painel e o JSON preservam o recorte e seus totais.
   `account` seleciona lançamentos que contêm a conta exata, mantendo as contrapartidas e os totais de todas as contas dos lançamentos encontrados. `currency` seleciona a moeda exata com três letras maiúsculas. Ambos se combinam com os demais filtros e constam no JSON quando informados.
 
 - `GET /api/accounting/ledger/export` baixa em JSON versionado os lançamentos e os totais do razão. Usa a competência, os filtros e as permissões da consulta. O campo `filters` registra os critérios aplicados e usa `null` para módulo e referência ausentes. O download consulta os dados vigentes e preserva os valores inteiros em texto.

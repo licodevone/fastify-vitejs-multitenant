@@ -227,8 +227,9 @@ async function buildIncomingNfeHomologationReadiness(db, actor, row, report) {
 const internalTestColumns = `id, reference, outcome, readiness, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
 const internalTestLimit = 50;
 const internalReviewFields = `decision, reason, reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt"`;
-const internalReviewProjection = `(SELECT to_jsonb(review) FROM (
+const internalReviewProjection = cutoff => `(SELECT to_jsonb(review) FROM (
   SELECT ${internalReviewFields} FROM erp_incoming_nfe_internal_test_review WHERE test_id = test.id
+    AND reviewed_at < ${cutoff}
 ) review) AS review`;
 const readinessFields = ['purchaseRevision', 'purchaseStatus', 'status', 'checks', 'units'];
 
@@ -409,21 +410,25 @@ function compareReadinessRows(before, after, key) {
   });
 }
 
-export async function compareIncomingNfeInternalTests(db, actor, id, { from, to } = {}) {
+export async function compareIncomingNfeInternalTests(db, actor, id, { from, to, asOf } = {}) {
   requireRole(actor);
   checkId(id);
   if (typeof from !== 'string' || from.length !== 36 || !uuid.test(from)
     || typeof to !== 'string' || to.length !== 36 || !uuid.test(to) || from.toLowerCase() === to.toLowerCase()) {
     fail(400, 'Selecione dois ensaios internos distintos.', 'INVALID_NFE_INTERNAL_TEST_COMPARISON');
   }
+  validateInternalTestReviewSelection({ asOf });
+  const through = "(($6::date + 1)::timestamp AT TIME ZONE 'UTC')";
   const { rows } = await db.query(`WITH document AS (
       SELECT id FROM erp_incoming_nfe WHERE id = $1 AND company_id = $2 AND branch_id = $3
     ), selected AS (
-      SELECT ${internalTestColumns} FROM erp_incoming_nfe_internal_test
+      SELECT ${internalTestColumns}${asOf === undefined ? '' : `, ${internalReviewProjection(through)}`}
+      FROM erp_incoming_nfe_internal_test test
       WHERE document_id = (SELECT id FROM document) AND id IN ($4, $5)
+      ${asOf === undefined ? '' : `AND recorded_at < ${through}`}
     )
     SELECT document.id AS "documentId", selected.* FROM document LEFT JOIN selected ON true`,
-  [id, actor.companyId, actor.branchId, from, to]);
+  [id, actor.companyId, actor.branchId, from, to, ...(asOf === undefined ? [] : [asOf])]);
   if (!rows.length) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
   if (rows.length !== 2) fail(404, 'Ensaio interno não encontrado nesta pré-entrada.', 'NFE_INTERNAL_TEST_NOT_FOUND');
   const records = new Map(rows.map(({ documentId, ...record }) => [record.id, record]));
@@ -437,6 +442,7 @@ export async function compareIncomingNfeInternalTests(db, actor, id, { from, to 
     return !isDeepStrictEqual(before.readiness[field], after.readiness[field]);
   });
   return { schemaVersion: 1, documentId: rows[0].documentId, verification: 'unverified', from: before, to: after,
+    ...(asOf === undefined ? {} : { asOf }),
     outcomeChanged: before.outcome !== after.outcome, changedFields, checkChanges, unitChanges };
 }
 

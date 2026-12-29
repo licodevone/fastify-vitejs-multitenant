@@ -1167,7 +1167,7 @@ export async function exportBankStatementImportReceipts(db, actor, filters) {
 }
 
 export async function getBankStatementImportReceiptDossier(db, actor, receiptId, {
-  reconciliationStatus, reference, lineNumber, statementEntryId, importStatus, integrity,
+  reconciliationStatus, reference, lineNumber, statementEntryId, importStatus, integrity, currency, direction, minAmountMinor, maxAmountMinor,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof receiptId !== 'string' || receiptId.length !== 36 || !uuid.test(receiptId)) {
@@ -1176,6 +1176,17 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
   validateReceiptReconciliationStatus(reconciliationStatus);
   if (integrity !== undefined && !['ALL', 'CONSISTENT', 'DIVERGENT', 'MISSING'].includes(integrity)) {
     fail(400, 'Informe uma situação válida para a integridade das linhas.', 'INVALID_BANK_STATEMENT_RECEIPT_LINE_INTEGRITY');
+  }
+  const hasRange = minAmountMinor !== undefined || maxAmountMinor !== undefined;
+  const validCurrency = typeof currency === 'string' && currency.length === 3 && /^[A-Z]{3}$/.test(currency);
+  if ((currency !== undefined && !validCurrency) || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction))) {
+    fail(400, 'Informe moeda e direção válidas para consultar as linhas.', 'INVALID_BANK_STATEMENT_RECEIPT_LINE_MONEY_FILTER');
+  }
+  const validAmount = value => value === undefined
+    || (typeof value === 'string' && value.trim() === value && /^(0|[1-9][0-9]{0,18})$/.test(value));
+  if ((hasRange && !validCurrency) || !validAmount(minAmountMinor) || !validAmount(maxAmountMinor)
+    || (minAmountMinor !== undefined && maxAmountMinor !== undefined && BigInt(minAmountMinor) > BigInt(maxAmountMinor))) {
+    fail(400, 'Informe a moeda e limites inteiros em ordem crescente para o valor importado.', 'INVALID_BANK_STATEMENT_RECEIPT_LINE_AMOUNT_RANGE');
   }
   const term = statementReferenceTerm(reference);
   const position = typeof lineNumber === 'string' && /^[1-9][0-9]{0,2}$/.test(lineNumber) && lineNumber === String(Number(lineNumber))
@@ -1206,10 +1217,14 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
          AND ($6::int IS NULL OR classified.evidence->'lineNumber' = to_jsonb($6::int))
          AND ($7::text IS NULL OR classified.evidence->>'statementEntryId' = $7)
          AND ($8::text IS NULL OR classified.evidence->>'status' = $8)
+         AND ($10::text IS NULL OR classified.evidence->>'currency' = $10)
+         AND ($11::text IS NULL OR classified.evidence->>'direction' = $11)
+         AND ($12::numeric IS NULL OR (classified.evidence->>'amountMinor')::numeric >= $12)
+         AND ($13::numeric IS NULL OR (classified.evidence->>'amountMinor')::numeric <= $13)
      ) dossier
      WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $3`,
     [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null, term, position ?? null, entryId ?? null,
-      importStatus ?? null, integrity !== undefined],
+      importStatus ?? null, integrity !== undefined, currency ?? null, direction ?? null, minAmountMinor ?? null, maxAmountMinor ?? null],
   );
   if (!record) fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   const { lineEvidenceStatus, lines: sourceLines, ...receipt } = record;
@@ -1227,7 +1242,8 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
   const reconciliationSummary = importSummary(totals).map(({ status, ...group }) => ({ ...group, reconciliationStatus: status }));
   return { schemaVersion: 1, receipt, lineEvidenceStatus,
     filters: { reconciliationStatus: reconciliationStatus ?? null, ...(term ? { reference: term } : {}),
-      ...Object.fromEntries(Object.entries({ lineNumber: position, statementEntryId: entryId, importStatus, integrity })
+      ...Object.fromEntries(Object.entries({ lineNumber: position, statementEntryId: entryId, importStatus, integrity,
+        currency, direction, minAmountMinor, maxAmountMinor })
         .filter(([, value]) => value !== undefined)) },
     ...(integrity === undefined ? {} : { integritySummary: lineEvidenceStatus === 'RECORDED' ? integritySummary : null }),
     lines, reconciliationSummary };

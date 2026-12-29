@@ -593,6 +593,28 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     await assert.rejects(readIncomingNfeHomologationReadiness(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, { ...actor, role: 'warehouse' }, declared.id),
       { code: 'FISCAL_ACCESS_DENIED' });
+
+    const historicalPeerId = randomUUID();
+    await db.query(`INSERT INTO erp_incoming_nfe_internal_test
+      (id, document_id, reference, outcome, readiness, recorded_by, recorded_at)
+      SELECT $2, document_id, 'ENS-CORTE-COMPARACAO', outcome, readiness, recorded_by, '2001-01-01T12:00:00Z'
+      FROM erp_incoming_nfe_internal_test WHERE id = $1`, [historicalTestId, historicalPeerId]);
+    const comparisonAtCutoff = { from: historicalTestId, to: historicalPeerId, asOf: '2001-01-01' };
+    const beforeDecision = await compareIncomingNfeInternalTests(db, actor, declared.id, comparisonAtCutoff);
+    assert.equal(beforeDecision.asOf, comparisonAtCutoff.asOf);
+    assert.equal(beforeDecision.from.id, historicalTestId);
+    assert.equal(beforeDecision.to.id, historicalPeerId);
+    assert.deepEqual([beforeDecision.from.review, beforeDecision.to.review], [null, null]);
+    const afterDecision = await compareIncomingNfeInternalTests(db, actor, declared.id, { ...comparisonAtCutoff, asOf: '2001-01-02' });
+    assert.equal(afterDecision.from.review.decision, 'confirm');
+    assert.equal(afterDecision.from.review.reviewedBy, reviewer.id);
+    assert.equal(new Date(afterDecision.from.review.reviewedAt).toISOString(), '2001-01-02T00:00:00.000Z');
+    assert.deepEqual(afterDecision.checkChanges, beforeDecision.checkChanges);
+    await assert.rejects(compareIncomingNfeInternalTests(db, actor, declared.id, { ...comparisonAtCutoff, to: nextDayTestId }),
+      { code: 'NFE_INTERNAL_TEST_NOT_FOUND' });
+    await assert.rejects(compareIncomingNfeInternalTests(db, other, declared.id, comparisonAtCutoff), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(compareIncomingNfeInternalTests(null, actor, declared.id, { ...comparisonAtCutoff, asOf: '2001-02-29' }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_CUTOFF' });
   } finally {
     await db.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

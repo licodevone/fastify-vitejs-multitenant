@@ -71,7 +71,7 @@ function validateAlertCutoff(asOf) {
 
 async function readOperationalAlerts(db, actor, {
   status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, closedFrom, closedTo,
-  resolutionTargetMinutes, resolutionTargetStatus, asOf, cursor, limit = pageSize,
+  acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes, resolutionTargetStatus, asOf, cursor, limit = pageSize,
 } = {}) {
   const params = scope(actor);
   validateAlertCutoff(asOf);
@@ -83,8 +83,14 @@ async function readOperationalAlerts(db, actor, {
     || (closedFrom && closedTo && closedFrom > closedTo)) {
     fail(400, 'Informe datas inicial e final de encerramento válidas e em ordem.', 'INVALID_OPERATIONAL_ALERT_CLOSURE_RANGE');
   }
+  if ((acknowledgedFrom !== undefined && !isBusinessDate(acknowledgedFrom))
+    || (acknowledgedTo !== undefined && !isBusinessDate(acknowledgedTo))
+    || (acknowledgedFrom && acknowledgedTo && acknowledgedFrom > acknowledgedTo)) {
+    fail(400, 'Informe datas inicial e final de reconhecimento válidas e em ordem.', 'INVALID_OPERATIONAL_ALERT_ACKNOWLEDGMENT_RANGE');
+  }
   const closureDated = closedFrom !== undefined || closedTo !== undefined;
-  const dated = closureDated || createdFrom !== undefined || createdTo !== undefined || asOf !== undefined;
+  const acknowledgmentDated = acknowledgedFrom !== undefined || acknowledgedTo !== undefined;
+  const dated = closureDated || acknowledgmentDated || createdFrom !== undefined || createdTo !== undefined || asOf !== undefined;
   const target = typeof resolutionTargetMinutes === 'string' && /^[1-9]\d{0,5}$/.test(resolutionTargetMinutes)
     ? Number(resolutionTargetMinutes) : resolutionTargetMinutes;
   if (target !== undefined && (!Number.isInteger(target) || target < 1 || target > 525600)) {
@@ -122,6 +128,9 @@ async function readOperationalAlerts(db, actor, {
         CASE WHEN closure.occurred_at IS NOT NULL THEN
           greatest(0, extract(epoch FROM closure.occurred_at - alert.created_at) / 60)
         END AS resolution_minutes,
+        CASE WHEN acknowledgment.occurred_at IS NOT NULL THEN
+          greatest(0, extract(epoch FROM acknowledgment.occurred_at - alert.created_at) / 60)
+        END AS acknowledgment_minutes,
         CASE WHEN alert.created_at > clock.measured_at - interval '24 hours' THEN 'UNDER_24H'
           WHEN alert.created_at > clock.measured_at - interval '72 hours' THEN 'FROM_24H_TO_72H'
           ELSE 'AT_LEAST_72H' END AS "ageBand"
@@ -133,6 +142,8 @@ async function readOperationalAlerts(db, actor, {
         AND ($12::date IS NULL OR alert.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($13::date IS NULL OR closure.occurred_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
         AND ($14::date IS NULL OR closure.occurred_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($19::date IS NULL OR acknowledgment.occurred_at >= ($19::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($20::date IS NULL OR acknowledgment.occurred_at < (($20::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), eligible AS (
       SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
         AND ($4::text IS NULL OR category = $4)
@@ -148,7 +159,8 @@ async function readOperationalAlerts(db, actor, {
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
     ), status_counts AS (
       SELECT status, count(*)::text AS count FROM filtered
-      WHERE $11::date IS NOT NULL OR $12::date IS NOT NULL OR $15::boolean OR $18::date IS NOT NULL GROUP BY status
+      WHERE $11::date IS NOT NULL OR $12::date IS NOT NULL OR $15::boolean OR $18::date IS NOT NULL
+        OR $19::date IS NOT NULL OR $20::date IS NOT NULL GROUP BY status
     ), target_counts AS (
       SELECT severity, count(*) FILTER (WHERE resolution_minutes <= $16) AS within_count,
         count(*) FILTER (WHERE resolution_minutes > $16) AS exceeded_count
@@ -156,7 +168,8 @@ async function readOperationalAlerts(db, actor, {
       GROUP BY severity
     ), anchor AS (
       SELECT created_at, id FROM erp_operational_alert WHERE company_id = $1 AND branch_id = $2 AND id = $9
-        AND (($17::text IS NULL AND $18::date IS NULL) OR EXISTS (SELECT 1 FROM filtered WHERE id = $9))
+        AND (($17::text IS NULL AND $18::date IS NULL AND $19::date IS NULL AND $20::date IS NULL)
+          OR EXISTS (SELECT 1 FROM filtered WHERE id = $9))
     ), page AS (
       SELECT * FROM filtered
       WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
@@ -175,6 +188,9 @@ async function readOperationalAlerts(db, actor, {
       CASE WHEN $15::boolean THEN (SELECT jsonb_build_object('count', count(*)::text,
         'minimumMinutes', floor(min(resolution_minutes))::text, 'maximumMinutes', floor(max(resolution_minutes))::text,
         'averageMinutes', floor(avg(resolution_minutes))::text) FROM filtered) END AS "resolution",
+      CASE WHEN $19::date IS NOT NULL OR $20::date IS NOT NULL THEN (SELECT jsonb_build_object('count', count(*)::text,
+        'minimumMinutes', floor(min(acknowledgment_minutes))::text, 'maximumMinutes', floor(max(acknowledgment_minutes))::text,
+        'averageMinutes', floor(avg(acknowledgment_minutes))::text) FROM filtered) END AS acknowledgment,
       CASE WHEN $16::integer IS NOT NULL THEN (SELECT jsonb_build_object('minutes', $16::integer,
         'withinCount', coalesce(sum(within_count), 0)::text,
         'exceededCount', coalesce(sum(exceeded_count), 0)::text,
@@ -186,7 +202,7 @@ async function readOperationalAlerts(db, actor, {
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
   [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null, minimum ?? null,
     createdFrom ?? null, createdTo ?? null, closedFrom ?? null, closedTo ?? null, closureDated, target ?? null,
-    resolutionTargetStatus ?? null, asOf ?? null]);
+    resolutionTargetStatus ?? null, asOf ?? null, acknowledgedFrom ?? null, acknowledgedTo ?? null]);
   if (!report.cursorFound) fail(400, 'Informe um cursor de alerta do recorte desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
   const alerts = report.alerts.slice(0, size).map(({ resolutionTargetStatus, ...alert }) => ({
     ...alert, createdAt: new Date(alert.createdAt), ...(target === undefined ? {} : { resolutionTargetStatus }),
@@ -194,11 +210,12 @@ async function readOperationalAlerts(db, actor, {
   const truncated = report.alerts.length > size;
   const filters = { status: status ?? null, limit: size,
     ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo,
-      closedFrom, closedTo, resolutionTargetMinutes: target, resolutionTargetStatus, asOf, cursor: cursor?.toLowerCase() })
+      closedFrom, closedTo, acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes: target, resolutionTargetStatus, asOf, cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };
   const statusCounts = Object.fromEntries(statuses.map(key => [key, report.statusCounts[key] ?? '0']));
   return { filters, report: { alerts, truncated, summary: report.summary, ...(dated ? { statusCounts } : {}),
     ...(closureDated ? { resolution: report.resolution } : {}),
+    ...(acknowledgmentDated ? { acknowledgment: report.acknowledgment } : {}),
     ...(resolutionTargetStatus === undefined ? {} : { filteredCount: report.filteredCount }),
     ...(target === undefined ? {} : { resolutionTarget: report.resolutionTarget }),
     ...(truncated ? { nextCursor: alerts.at(-1).id } : {}) } };

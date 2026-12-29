@@ -834,6 +834,10 @@ function renderBankImportReceiptDossier(path, { api, element, field, button, mak
     field("lineNumber", "Posição no arquivo", { optional: true, type: "number", min: 1, max: 100 }),
     field("statementEntryId", "UUID do lançamento", { optional: true, maxLength: 36 }),
     field("integrity", "Conferência com o extrato", { choices: [["ALL", "Todas"], ...Object.entries(integrityLabels)] }),
+    field("currency", "Moeda importada", { optional: true, maxLength: 3, placeholder: "BRL" }),
+    field("direction", "Direção importada", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
+    field("minAmountMinor", "Valor importado mínimo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
+    field("maxAmountMinor", "Valor importado máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("importStatus", "Situação na importação", { optional: true, choices: [["", "Todas"], ["NEW", "Inserida"], ["REPEATED", "Repetida"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -849,6 +853,7 @@ function renderBankImportReceiptDossier(path, { api, element, field, button, mak
     output.textContent = "Consultando linhas do recibo…";
     try {
       const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      if (params.has("currency")) params.set("currency", params.get("currency").toUpperCase());
       const query = params.size ? `?${params}` : "";
       const dossier = await api(path + query);
       output.replaceChildren();
@@ -873,7 +878,8 @@ function renderBankImportReceiptDossier(path, { api, element, field, button, mak
         })) : element("p", "Nenhuma linha neste recorte."));
       else output.append(element("p", "Este recibo foi registrado antes da trilha por linha."));
       if (dossier.lines.some(line => line.reconciliationStatus === "UNMATCHED")) {
-        const hasLineFilters = params.get("integrity") !== "ALL" || ["lineNumber", "statementEntryId", "importStatus"].some(key => params.has(key));
+        const hasLineFilters = params.get("integrity") !== "ALL"
+          || ["lineNumber", "statementEntryId", "importStatus", "currency", "direction", "minAmountMinor", "maxAmountMinor"].some(key => params.has(key));
         output.append(button(hasLineFilters ? "Abrir pendências do recibo" : "Abrir pendências deste recorte",
           () => openPending(dossier.filters?.reference ?? params.get("reference") ?? "")));
       }

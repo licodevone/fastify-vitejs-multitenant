@@ -208,10 +208,34 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   await db.query(`INSERT INTO erp_operational_alert_event
     (alert_id, alert_created_by, action, actor_id, reason, evidence_reference, occurred_at)
     SELECT a.id, a.created_by, action.name, 'reviewer', 'Teste de encerramento no recorte', 'EVID', CASE action.name
-      WHEN 'acknowledge' THEN a.created_at ELSE examples.closed_at::timestamptz END
+      WHEN 'acknowledge' THEN a.created_at + CASE WHEN a.reference = 'DATA-INICIO' THEN interval '10 minutes 59 seconds' ELSE interval '0' END
+      ELSE examples.closed_at::timestamptz END
     FROM erp_operational_alert a JOIN (VALUES ('DATA-ANTES', '2022-04-02T00:00:00Z'), ('DATA-INICIO', '2022-04-02T01:59:30Z'),
       ('DATA-FIM', '2022-04-03T00:00:00Z'), ('DATA-OUTRA-FILIAL', '2022-04-02T03:00:00Z')) AS examples(reference, closed_at)
       USING (reference) CROSS JOIN (VALUES ('acknowledge'), ('close')) AS action(name)`);
+  await db.query(`INSERT INTO erp_operational_alert_event
+    (alert_id, alert_created_by, action, actor_id, reason, occurred_at)
+    SELECT id, created_by, 'acknowledge', 'reviewer', 'Reconhecimento no dia posterior', created_at
+    FROM erp_operational_alert WHERE reference = 'DATA-DEPOIS'`);
+  const acknowledgments = { acknowledgedFrom: '2022-04-02', acknowledgedTo: '2022-04-02', limit: 1, reference: 'DATA-' };
+  const acknowledgedPage = await listOperationalAlerts(db, controller, { ...acknowledgments, asOf: '2022-04-02' });
+  assert.deepEqual(acknowledgedPage.alerts.map(row => [row.reference, row.status]), [['DATA-FIM', 'ACKNOWLEDGED']]);
+  assert.deepEqual(acknowledgedPage.statusCounts, { OPEN: '0', ACKNOWLEDGED: '1', CLOSED: '1' });
+  assert.deepEqual(acknowledgedPage.acknowledgment, { count: '2', minimumMinutes: '0', maximumMinutes: '10', averageMinutes: '5' });
+  const acknowledgedNext = await exportOperationalAlerts(db, operations, {
+    ...acknowledgments, asOf: '2022-04-02', cursor: acknowledgedPage.nextCursor,
+  });
+  assert.deepEqual(acknowledgedNext.alerts.map(row => [row.reference, row.status]), [['DATA-INICIO', 'CLOSED']]);
+  assert.deepEqual(acknowledgedNext.acknowledgment, acknowledgedPage.acknowledgment);
+  assert.deepEqual(acknowledgedNext.filters, { status: null, ...acknowledgments, asOf: '2022-04-02', cursor: acknowledgedPage.nextCursor });
+  assert.equal((await listOperationalAlerts(db, otherController, acknowledgments)).acknowledgment.count, '1');
+  assert.deepEqual((await listOperationalAlerts(db, controller, { ...acknowledgments, asOf: '2022-04-01' })).acknowledgment,
+    { count: '0', minimumMinutes: null, maximumMinutes: null, averageMinutes: null });
+  await assert.rejects(listOperationalAlerts(db, controller, { ...acknowledgments, acknowledgedTo: '2022-04-01' }),
+    { code: 'INVALID_OPERATIONAL_ALERT_ACKNOWLEDGMENT_RANGE' });
+  const [beforeAck] = (await listOperationalAlerts(db, controller, { reference: 'DATA-ANTES' })).alerts;
+  await assert.rejects(listOperationalAlerts(db, controller, { ...acknowledgments, cursor: beforeAck.id }),
+    { code: 'INVALID_OPERATIONAL_ALERT_CURSOR' });
   const closure = { closedFrom: '2022-04-02', closedTo: '2022-04-02', limit: '1', reference: 'DATA-' };
   const closedPage = await listOperationalAlerts(db, controller, closure);
   assert.deepEqual(closedPage.alerts.map(row => row.reference), ['DATA-INICIO']);

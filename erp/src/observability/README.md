@@ -18,6 +18,8 @@ Os filtros opcionais `createdFrom` e `createdTo` consultam datas inclusivas de r
 
 Use `closedFrom` e `closedTo` para selecionar datas inclusivas de encerramento em UTC. Cada limite pode ser usado sozinho e combinado com os filtros de registro e da fila. O painel e o JSON incluem `statusCounts` e `resolution` para todo o recorte, mesmo que a página esteja vazia. A resolução contabiliza o tempo entre registro e encerramento. Mínimo, máximo e média são calculados com a duração exata e apresentados em minutos completos. As contagens e durações são textos decimais, com duração nula quando nenhum alerta corresponde aos filtros.
 
+Use `acknowledgedFrom` e `acknowledgedTo` para selecionar alertas pela data inclusiva do reconhecimento em UTC. A seleção pode incluir alertas já encerrados e respeita o corte histórico em `asOf`. O painel e o JSON mostram a contagem, o mínimo, a média e o máximo do tempo entre registro e reconhecimento em `acknowledgment`, calculados no recorte antes da paginação e apresentados em minutos completos.
+
 A opção `resolutionTargetMinutes` aceita uma meta de 1 a 525600 minutos. O painel e o JSON mostram os encerramentos dentro e acima da meta, por gravidade e no total antes da paginação. A comparação usa a duração exata desde o registro, incluindo frações de minuto. Alertas pendentes ficam sem classificação e fora desses totais.
 
 Com a meta informada, use `resolutionTargetStatus=WITHIN|EXCEEDED` para selecionar alertas encerrados dentro ou acima dela. O total `filteredCount` e o cursor consideram o filtro, enquanto `resolutionTarget` mantém os dois grupos do período e dos demais filtros, inclusive na exportação.

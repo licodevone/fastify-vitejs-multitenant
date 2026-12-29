@@ -200,7 +200,7 @@ export async function exportAccountingPeriods(pool, actor, selection) {
 
 async function readLedger(pool, actor, {
   period, module, sourceReference, sourceEntryId, account, currency, documentId, entryKind, occurredFrom, occurredTo, cursor, limit,
-  minPostingMinor, maxPostingMinor,
+  minPostingMinor, maxPostingMinor, asOf,
 } = {}) {
   requireRead(actor);
   const date = periodDate(period);
@@ -218,6 +218,9 @@ async function readLedger(pool, actor, {
   if ((occurredFrom !== undefined && !isBusinessDate(occurredFrom)) || (occurredTo !== undefined && !isBusinessDate(occurredTo))
       || (occurredFrom && occurredTo && occurredFrom > occurredTo)) {
     fail(400, 'Informe um intervalo válido de datas dos lançamentos em UTC.', 'INVALID_ACCOUNTING_LEDGER_OCCURRENCE_RANGE');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_ACCOUNTING_LEDGER_CUTOFF');
   }
   const accountCode = typeof account === 'string' ? account.trim() : '';
   if (account !== undefined && (!accountCode || accountCode.length > 120 || /[\u0000-\u001f\u007f]/.test(accountCode))) {
@@ -248,9 +251,11 @@ async function readLedger(pool, actor, {
   }
   const paged = cursor !== undefined || limit !== undefined;
   const { rows: [result] } = await pool.query(
-    `WITH scoped AS (
+    `WITH boundary AS (SELECT (($17::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at), scoped AS (
        SELECT entry.* FROM erp_ledger_entry entry
+       CROSS JOIN boundary
        WHERE company_id = $1 AND branch_id = $2 AND period = $3
+         AND (ends_at IS NULL OR entry.occurred_at < ends_at)
          AND ($4::text IS NULL OR entry.module = $4)
          AND ($5::text IS NULL OR strpos(entry.source_reference COLLATE "C", $5) > 0)
          AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM erp_ledger_line candidate
@@ -271,10 +276,12 @@ async function readLedger(pool, actor, {
              WHERE (reversal.company_id, reversal.branch_id, reversal.module, reversal.document_id, reversal.reversal_of) =
                (entry.company_id, entry.branch_id, entry.module, entry.document_id, entry.source_entry_id)
                AND reversal.period <= entry.period
+               AND (ends_at IS NULL OR reversal.occurred_at < ends_at)
            )) END
      ), anchor AS (
-       SELECT id, occurred_at FROM erp_ledger_entry
+       SELECT id, occurred_at FROM erp_ledger_entry CROSS JOIN boundary
        WHERE company_id = $1 AND branch_id = $2 AND period = $3 AND id = $8::bigint
+         AND (ends_at IS NULL OR occurred_at < ends_at)
      ), page AS (
        SELECT entry.* FROM scoped entry
        WHERE ($8::bigint IS NULL OR (entry.occurred_at, entry.id) > (SELECT occurred_at, id FROM anchor))
@@ -304,7 +311,7 @@ async function readLedger(pool, actor, {
               WHERE EXISTS (SELECT 1 FROM erp_ledger_line line WHERE line.entry_id = entry.id)) END AS total`,
     [actor.companyId, actor.branchId, date, module ?? null, reference || null, accountCode || null, currency ?? null,
       cursor ?? null, paged ? size + 1 : null, documentId ?? null, entryKind ?? null,
-      sourceId || null, occurredFrom ?? null, occurredTo ?? null, minPostingMinor ?? null, maxPostingMinor ?? null],
+      sourceId || null, occurredFrom ?? null, occurredTo ?? null, minPostingMinor ?? null, maxPostingMinor ?? null, asOf ?? null],
   );
   if (!result.cursorFound) fail(400, 'Informe um cursor da filial e competência consultadas.', 'INVALID_ACCOUNTING_LEDGER_CURSOR');
   const entries = paged ? result.entries.slice(0, size) : result.entries;
@@ -312,11 +319,12 @@ async function readLedger(pool, actor, {
   const filters = { period, module: module ?? null, sourceReference: reference || null,
     ...(sourceEntryId === undefined ? {} : { sourceEntryId: sourceId }),
     ...(occurredFrom === undefined ? {} : { occurredFrom }), ...(occurredTo === undefined ? {} : { occurredTo }),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(account === undefined ? {} : { account: accountCode }), ...(currency === undefined ? {} : { currency }),
     ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }), ...(entryKind === undefined ? {} : { entryKind }),
     ...(minPostingMinor === undefined ? {} : { minPostingMinor }), ...(maxPostingMinor === undefined ? {} : { maxPostingMinor }),
     ...(cursor === undefined ? {} : { cursor }), ...(limit === undefined ? {} : { limit: size }) };
-  return { result: { entries, balances: result.balances, ...pagination }, filters };
+  return { result: { entries, balances: result.balances, ...pagination, ...(asOf === undefined ? {} : { asOf }) }, filters };
 }
 
 export async function listLedger(db, actor, selection) {

@@ -3165,7 +3165,7 @@ function renderOperationalAlerts(container) {
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
   const targetLabels = { WITHIN: "Dentro da meta", EXCEEDED: "Acima da meta" };
-  function display({ alerts, nextCursor, summary, statusCounts, resolution, resolutionTarget, filteredCount }, params = new URLSearchParams()) {
+  function display({ alerts, nextCursor, summary, statusCounts, acknowledgment, resolution, resolutionTarget, filteredCount }, params = new URLSearchParams()) {
     const asOf = params.get("asOf");
     const rows = alerts.map(alert => {
       const history = element("details");
@@ -3196,6 +3196,9 @@ function renderOperationalAlerts(container) {
     if (asOf) result.prepend(element("p", `Situação ao fim de ${asOf} (UTC).`));
     if (statusCounts) result.prepend(makeTable(["Situação no recorte", "Alertas"],
       Object.entries(statuses).map(([status, label]) => [label, statusCounts[status]])));
+    if (acknowledgment) result.prepend(makeTable(["Alertas reconhecidos no recorte", "Reconhecimento mínimo (min)",
+      "Reconhecimento médio (min)", "Reconhecimento máximo (min)"], [[acknowledgment.count, acknowledgment.minimumMinutes ?? "—",
+      acknowledgment.averageMinutes ?? "—", acknowledgment.maximumMinutes ?? "—"]]));
     if (resolution) result.prepend(makeTable(["Alertas encerrados no recorte", "Resolução mínima (min)", "Resolução média (min)",
       "Resolução máxima (min)"], [[resolution.count, resolution.minimumMinutes ?? "—",
       resolution.averageMinutes ?? "—", resolution.maximumMinutes ?? "—"]]));
@@ -3231,6 +3234,8 @@ function renderOperationalAlerts(container) {
     field("asOf", "Situação ao fim de (UTC)", { type: "date", optional: true }),
     field("createdFrom", "Registro inicial (UTC)", { type: "date", optional: true }),
     field("createdTo", "Registro final (UTC)", { type: "date", optional: true }),
+    field("acknowledgedFrom", "Reconhecimento inicial (UTC)", { type: "date", optional: true }),
+    field("acknowledgedTo", "Reconhecimento final (UTC)", { type: "date", optional: true }),
     field("closedFrom", "Encerramento inicial (UTC)", { type: "date", optional: true }),
     field("closedTo", "Encerramento final (UTC)", { type: "date", optional: true }),
     field("resolutionTargetMinutes", "Meta de resolução (min)", { type: "number", min: 1, max: 525600, optional: true }),
@@ -4868,9 +4873,10 @@ function renderLedgerEntries(month, initialLedger) {
     field("documentId", "UUID do documento", { optional: true, maxLength: 36 }),
     field("occurredFrom", "Data inicial do lançamento (UTC)", { optional: true, type: "date" }),
     field("occurredTo", "Data final do lançamento (UTC)", { optional: true, type: "date" }),
-    field("entryKind", "Situação de estorno na competência", { optional: true, choices: [
-      ["", "Todas"], ["UNREVERSED", "Originais sem estorno até a competência"],
-      ["REVERSED", "Originais estornados até a competência"], ["REVERSAL", "Estornos registrados na competência"],
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
+    field("entryKind", "Situação de estorno", { optional: true, choices: [
+      ["", "Todas"], ["UNREVERSED", "Originais sem estorno"],
+      ["REVERSED", "Originais estornados"], ["REVERSAL", "Estornos registrados"],
     ] }),
     field("account", "Código completo da conta", { optional: true, maxLength: 120 }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
@@ -4890,8 +4896,9 @@ function renderLedgerEntries(month, initialLedger) {
     download.href = `${path}/export?${query}`;
     download.download = "razao-contabil.json";
     output.replaceChildren(element("p", `${ledger.total} lançamentos no recorte.`), renderEntries(ledger.entries));
+    if (ledger.asOf) output.prepend(element("p", `Lançamentos e estornos ocorridos até o fim de ${ledger.asOf} (UTC).`));
     if (["module", "sourceReference", "sourceEntryId", "account", "currency", "documentId", "entryKind", "occurredFrom", "occurredTo",
-      "minPostingMinor", "maxPostingMinor"]
+      "minPostingMinor", "maxPostingMinor", "asOf"]
       .some(filter => query.has(filter)) && ledger.balances.length) {
       output.append(element("h4", "Totais dos lançamentos filtrados"),
         makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
@@ -7749,6 +7756,7 @@ function renderIncomingNfeInternalTests(path) {
   comparison.setAttribute("aria-live", "polite");
   let loading = false;
   let base = null;
+  let currentCutoff = null;
   let comparisonVersion = 0;
   function selectBase(record) {
     base = record;
@@ -7762,7 +7770,9 @@ function renderIncomingNfeInternalTests(path) {
       return;
     }
     const version = ++comparisonVersion;
-    const endpoint = `${path}/comparison?${new URLSearchParams({ from: base.id, to: record.id })}`;
+    const parameters = new URLSearchParams({ from: base.id, to: record.id });
+    if (currentCutoff) parameters.set("asOf", currentCutoff);
+    const endpoint = `${path}/comparison?${parameters}`;
     comparison.textContent = "Comparando os registros dos ensaios…";
     try {
       const report = await api(endpoint);
@@ -7771,9 +7781,16 @@ function renderIncomingNfeInternalTests(path) {
       download.href = `${endpoint}&download=1`;
       const fields = report.changedFields.filter(field => field !== "checks" && field !== "units");
       const outcome = value => value === "PASSED" ? "Aprovado" : "Reprovado";
-      comparison.replaceChildren(makeTable(["Registro", "Referência", "Resultado", "Data"],
-        [["Ensaio de referência", report.from.reference, outcome(report.from.outcome), activityDate(report.from.recordedAt)],
-          ["Ensaio comparado", report.to.reference, outcome(report.to.outcome), activityDate(report.to.recordedAt)]]));
+      const headings = ["Registro", "Referência", "Resultado", "Data"];
+      if (report.asOf) headings.push("Parecer até o corte");
+      const records = [["Ensaio de referência", report.from], ["Ensaio comparado", report.to]];
+      comparison.replaceChildren(makeTable(headings, records.map(([label, item]) => [
+        label, item.reference, outcome(item.outcome), activityDate(item.recordedAt),
+        ...(report.asOf ? [item.review
+          ? `${item.review.decision === "confirm" ? "Confirmado" : "Rejeitado"} · ${activityDate(item.review.reviewedAt)}`
+          : "Sem parecer"] : []),
+      ])));
+      if (report.asOf) comparison.prepend(element("p", `Comparação até o fim de ${report.asOf} (UTC).`));
       if (fields.length) comparison.append(makeTable(["Campo alterado", "Referência", "Comparado"], fields.map(field =>
         [incomingNfeTestFields[field] ?? field, report.from.readiness[field] ?? "—", report.to.readiness[field] ?? "—"])));
       const check = row => row ? (row.passed ? "Conferido" : "Pendente") : "—";
@@ -7797,6 +7814,14 @@ function renderIncomingNfeInternalTests(path) {
       const query = new URLSearchParams(filters);
       if (cursor) query.set("cursor", cursor);
       const [page, validity] = await Promise.all([api(`${path}?${query}`), api(`${path}/validity?detail=1`)]);
+      const cutoff = page.filters?.asOf ?? null;
+      if (cutoff !== currentCutoff) {
+        currentCutoff = cutoff;
+        base = null;
+        comparisonVersion += 1;
+        selection.textContent = "";
+        comparison.replaceChildren();
+      }
       const download = element("a", "Baixar ensaios em JSON", "secondary");
       query.set("download", "1");
       download.href = `${path}?${query}`;

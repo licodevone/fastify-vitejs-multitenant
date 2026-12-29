@@ -812,6 +812,24 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(await ids('UNREVERSED'), ['OUT']);
     assert.deepEqual(await ids('REVERSED'), ['CANCEL']);
     assert.deepEqual(await ids('REVERSAL'), ['CANCEL-REV']);
+    const cutoff = { ...filters, asOf: '2026-08-24', entryKind: 'UNREVERSED' };
+    const firstAtCutoff = await listLedger(pool, actor, cutoff);
+    assert.equal(firstAtCutoff.asOf, cutoff.asOf);
+    assert.equal(firstAtCutoff.total, '2');
+    assert.deepEqual(firstAtCutoff.entries.map(row => row.sourceEntryId), ['OUT']);
+    const nextAtCutoff = { ...cutoff, cursor: firstAtCutoff.nextCursor };
+    const historicalPage = await listLedger(pool, actor, nextAtCutoff);
+    assert.deepEqual(historicalPage.entries.map(row => row.sourceEntryId), ['CANCEL']);
+    assert.deepEqual(historicalPage.balances, firstAtCutoff.balances);
+    assert.deepEqual(await exportLedger(pool, actor, nextAtCutoff), {
+      schemaVersion: 1, ...historicalPage, filters: { module: null, sourceReference: null, ...nextAtCutoff },
+    });
+    assert.equal((await listLedger(pool, actor, { ...cutoff, entryKind: 'REVERSAL' })).total, '0');
+    const onReversal = await listLedger(pool, actor, { ...cutoff, asOf: '2026-08-25', entryKind: 'REVERSED' });
+    assert.deepEqual(onReversal.entries.map(row => row.sourceEntryId), ['CANCEL']);
+    const [reversalAtCutoff] = (await listLedger(pool, actor, { ...cutoff, asOf: '2026-08-25', entryKind: 'REVERSAL' })).entries;
+    await assert.rejects(listLedger(pool, actor, { ...cutoff, cursor: reversalAtCutoff.id }), { code: 'INVALID_ACCOUNTING_LEDGER_CURSOR' });
+    await assert.rejects(listLedger(null, actor, { ...cutoff, asOf: '2026-02-30' }), { code: 'INVALID_ACCOUNTING_LEDGER_CUTOFF' });
     const datedSource = { ...filters, sourceEntryId: ' CANCEL ', occurredFrom: '2026-08-02', occurredTo: '2026-08-02' };
     const datedPage = await listLedger(pool, actor, datedSource);
     assert.deepEqual(datedPage.entries.map(row => row.sourceEntryId), ['CANCEL']);

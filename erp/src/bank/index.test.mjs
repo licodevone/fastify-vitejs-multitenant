@@ -285,6 +285,13 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   const dossierEntryId = first.entries[0].id;
   const auditedReceipt = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { integrity: 'ALL' });
   assert.deepEqual(auditedReceipt.integritySummary, { consistent: 3, divergent: 0, missing: 0 });
+  const recordedAmount = String(base.amountMinor);
+  const capturedMoney = { currency: 'BRL', direction: 'DEBIT', minAmountMinor: recordedAmount, maxAmountMinor: recordedAmount };
+  const selectedMoney = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, capturedMoney);
+  assert.deepEqual(selectedMoney, { ...firstDossier, filters: { ...firstDossier.filters, ...capturedMoney } });
+  assert.deepEqual((await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { ...capturedMoney, currency: 'USD' })).lines, []);
+  await assert.rejects(getBankStatementImportReceiptDossier(null, controller, first.receipt.id, { maxAmountMinor: recordedAmount }),
+    { code: 'INVALID_BANK_STATEMENT_RECEIPT_LINE_AMOUNT_RANGE' });
   await transaction(db, async client => {
     await client.query('SAVEPOINT receipt_audit_fixture');
     await client.query('UPDATE erp_bank_statement_entry SET amount_minor = amount_minor - 1 WHERE id = $1', [dossierEntryId]);
@@ -292,6 +299,9 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     const divergent = await getBankStatementImportReceiptDossier(client, controller, first.receipt.id, { integrity: 'DIVERGENT' });
     assert.deepEqual(divergent.integritySummary, { consistent: 0, divergent: 2, missing: 1 });
     assert.deepEqual(divergent.lines.map(line => line.lineNumber), [1, 3]);
+    const capturedDivergence = await getBankStatementImportReceiptDossier(client, controller, first.receipt.id, { ...capturedMoney, integrity: 'DIVERGENT' });
+    assert.deepEqual(capturedDivergence.lines, divergent.lines);
+    assert.deepEqual(capturedDivergence.integritySummary, divergent.integritySummary);
     assert.deepEqual(divergent.lines[0].integrity.differences, [{ field: 'amountMinor', expected: String(base.amountMinor),
       current: String(base.amountMinor - 1) }]);
     const missing = await getBankStatementImportReceiptDossier(client, controller, first.receipt.id, { integrity: 'MISSING' });

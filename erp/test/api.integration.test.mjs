@@ -6091,6 +6091,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(filteredReceiptLine.lines, [originalReceiptLine]);
   assert.equal(filteredReceiptLine.reconciliationSummary[0].amountMinor, originalReceiptLine.amountMinor);
   assert.deepEqual(await get(`${receiptDossierPath}/export?${receiptLineQuery}`, controller), filteredReceiptLine);
+  const receiptMoney = new URLSearchParams({ currency: originalReceiptLine.currency, direction: originalReceiptLine.direction,
+    minAmountMinor: originalReceiptLine.amountMinor, maxAmountMinor: originalReceiptLine.amountMinor });
+  const receiptByAmount = await get(`${receiptDossierPath}?${receiptMoney}`, controller);
+  assert.ok(receiptByAmount.lines.length && receiptByAmount.lines.every(line =>
+    line.currency === originalReceiptLine.currency && line.direction === originalReceiptLine.direction && line.amountMinor === originalReceiptLine.amountMinor));
+  assert.deepEqual(await get(`${receiptDossierPath}/export?${receiptMoney}`, controller), receiptByAmount);
   assert.equal((await get(`${receiptDossierPath}?reference=%00`, controller, 400)).code, 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
   const receiptHistoryDownload = await app.inject({ url: `${receiptHistoryPath}/export${receiptHistoryQuery}`, headers: { cookie: controller } });
   assert.equal(receiptHistoryDownload.statusCode, 200, receiptHistoryDownload.payload);

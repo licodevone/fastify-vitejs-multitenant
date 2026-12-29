@@ -409,6 +409,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Compras. A conferência das notas de compra filtra pela data UTC de liberação manual e mantém os totais por SKU sobre toda a compra.
 - Transporte. O desempenho por transportadora filtra data UTC e tipo sobre a mesma ocorrência do recorte.
 
+- Contabilidade. O razão aplica corte UTC aos lançamentos e classifica os estornos conhecidos até a mesma data.
+- Tesouraria. O dossiê do recibo de extrato filtra moeda, direção e faixa de valor das linhas capturadas na importação.
+- Fiscal. A comparação de ensaios internos de NF-e preserva o corte UTC da fila para ambos os pareceres.
+- Operação técnica. A fila de alertas filtra pela data UTC de reconhecimento e resume o tempo entre registro e reconhecimento antes da paginação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
