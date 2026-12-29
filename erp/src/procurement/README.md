@@ -74,6 +74,8 @@ Use `reversal=1` na conferência de pagamentos para consultar `reversalDependenc
 
 Use `paymentId` para buscar pelo identificador exato do pagamento. Os limites inclusivos `postedFrom` e `postedTo` em `AAAA-MM-DD` filtram pela data do lançamento encontrado no extrato, inclusive quando há divergência. Com qualquer limite de data, somente pagamentos com lançamento localizado entram no recorte. Os filtros são combináveis e o resumo geral continua abrangendo toda a nota.
 
+Use `statementEntryId` para buscar pelo UUID exato do lançamento em qualquer lado da conciliação. A seleção considera o identificador registrado no pagamento e o vínculo registrado no extrato da filial, inclusive quando divergem ou quando a referência no pagamento aponta para um lançamento ausente. O painel distingue as duas referências e o filtro atua antes da contagem do recorte e da paginação.
+
 `paymentFrom` e `paymentTo` delimitam a data UTC do registro do pagamento, em `AAAA-MM-DD`. Esse recorte inclui pagamentos sem linha de extrato e pode ser combinado com o intervalo bancário. O painel e o JSON exibem separadamente a data UTC do pagamento (`paymentOn`) e a data da linha do extrato. Registros sem data de pagamento identificável continuam na consulta geral e ficam fora do recorte por data de pagamento.
 
 Os limites inclusivos `minAmountMinor` e `maxAmountMinor` aplicam-se ao valor registrado no pagamento, em unidades monetárias mínimas da nota, inclusive para pagamentos sem vínculo com o extrato ou com valores divergentes. Envie os limites em texto decimal de até 30 dígitos. Use `limit` entre 1 e 100 para paginar, com `nextCursor` na requisição seguinte como `cursor`. O painel e o JSON mantêm a contagem e o valor de todo o recorte ao navegar entre as páginas.

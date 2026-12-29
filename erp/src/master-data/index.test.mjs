@@ -76,6 +76,21 @@ test('confere a versão vigente dos produtos antes da paginação e dentro da em
   assert.deepEqual(aged.auditSummary, { matched: '1', missing: '0', divergent: '0' });
   assert.deepEqual(await exportProductRegistry(db, actor, aging), { schemaVersion: 1, filters: { cursor: null, minAuditAgeDays: 2 }, ...aged });
   assert.equal((await listProducts(db, other, null, aging)).total, '0');
+  const bounded = { minAuditAgeDays: '1', maxAuditAgeDays: '2', limit: '1', unit: 'un' };
+  const boundedFirst = await listProducts(db, actor, null, bounded);
+  assert.equal(boundedFirst.nextCursor, 'P-01');
+  assert.equal(boundedFirst.total, '2');
+  assert.deepEqual(boundedFirst.auditSummary, { matched: '1', missing: '0', divergent: '1' });
+  const boundedLast = await listProducts(db, actor, boundedFirst.nextCursor, bounded);
+  assert.deepEqual(boundedLast.products.map(row => [row.sku, row.auditAgeDays]), [['P-03', 1]]);
+  assert.equal(boundedLast.total, '2');
+  assert.deepEqual(boundedLast.auditSummary, boundedFirst.auditSummary);
+  assert.deepEqual(await exportProductRegistry(db, actor, { ...bounded, cursor: boundedFirst.nextCursor }), {
+    schemaVersion: 1, filters: { ...bounded, cursor: boundedFirst.nextCursor, limit: 1, minAuditAgeDays: 1, maxAuditAgeDays: 2 }, ...boundedLast,
+  });
+  assert.equal((await listProducts(db, actor, null, { maxAuditAgeDays: 0 })).total, '0');
+  await assert.rejects(listProducts(null, actor, null, { minAuditAgeDays: '2', maxAuditAgeDays: '1' }),
+    { code: 'INVALID_CATALOG_AUDIT_AGE' });
 });
 
 test('confere metadados de parceiros por versão e empresa sem expor dados fiscais na exportação', { skip: !url }, async t => {
@@ -124,7 +139,14 @@ test('confere metadados de parceiros por versão e empresa sem expor dados fisca
   assert.deepEqual(aged.partners.map(row => [row.id, row.auditRecordedAt, row.auditAgeDays > 2]),
     [[divergentId, new Date('2000-01-02T00:00:00Z'), true]]);
   assert.doesNotMatch(JSON.stringify(aged), /Fornecedor reservado|501442600/);
+  const recent = await exportPartnerRegistry(db, actor, { ...selection, maxAuditAgeDays: '0' });
+  assert.equal(recent.filters.maxAuditAgeDays, 0);
+  assert.equal(recent.total, '1');
+  assert.deepEqual(recent.auditSummary, { matched: '1', missing: '0', divergent: '0' });
+  assert.deepEqual(recent.partners.map(row => [row.id, row.auditAgeDays]), [[matched.id, 0]]);
+  assert.doesNotMatch(JSON.stringify(recent), /Fornecedor reservado|04252011000110/);
   await assert.rejects(listPartners(null, actor, null, { minAuditAgeDays: '36501' }), { code: 'INVALID_CATALOG_AUDIT_AGE' });
+  await assert.rejects(exportPartnerRegistry(null, actor, { maxAuditAgeDays: '1.5' }), { code: 'INVALID_CATALOG_AUDIT_AGE' });
   await assert.rejects(listPartners(null, actor, null, { auditFrom: '2000-01-03', auditTo: '2000-01-02' }),
     { code: 'INVALID_CATALOG_AUDIT_WINDOW' });
 });

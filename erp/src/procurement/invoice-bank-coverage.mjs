@@ -23,7 +23,7 @@ export function requirePurchaseInvoiceBankReader(actor) {
 }
 
 export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, {
-  status, issue, issueBreakdown, paymentId, postedFrom, postedTo, paymentFrom, paymentTo, minAmountMinor, maxAmountMinor, limit, cursor,
+  status, issue, issueBreakdown, paymentId, statementEntryId, postedFrom, postedTo, paymentFrom, paymentTo, minAmountMinor, maxAmountMinor, limit, cursor,
 } = {}) {
   requirePurchaseInvoiceBankReader(actor);
   if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
@@ -43,6 +43,11 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   if (paymentId !== undefined && (!selectedPaymentId || selectedPaymentId.length > 120)) {
     fail(400, 'Informe um identificador de pagamento de até 120 caracteres.', 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_ID');
   }
+  if (statementEntryId !== undefined
+    && (typeof statementEntryId !== 'string' || statementEntryId.length !== 36 || !uuid.test(statementEntryId))) {
+    fail(400, 'Informe o UUID do lançamento no extrato.', 'INVALID_PURCHASE_INVOICE_BANK_STATEMENT_ID');
+  }
+  const selectedStatementId = statementEntryId?.toLowerCase();
   if ((postedFrom !== undefined && !isBusinessDate(postedFrom)) || (postedTo !== undefined && !isBusinessDate(postedTo))
     || (postedFrom && postedTo && postedFrom > postedTo)) {
     fail(400, 'Informe datas de lançamento válidas em ordem no formato AAAA-MM-DD.', 'INVALID_PURCHASE_INVOICE_BANK_POSTED_RANGE');
@@ -114,7 +119,8 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   });
   const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
-  const filters = Object.fromEntries(Object.entries({ status, issue, issueBreakdown, paymentId: selectedPaymentId, postedFrom, postedTo, paymentFrom, paymentTo,
+  const filters = Object.fromEntries(Object.entries({ status, issue, issueBreakdown, paymentId: selectedPaymentId, statementEntryId: selectedStatementId,
+    postedFrom, postedTo, paymentFrom, paymentTo,
     minAmountMinor, maxAmountMinor, limit: paged ? size : undefined, cursor })
     .filter(([, value]) => value !== undefined));
   if (!Object.keys(filters).length) return report;
@@ -122,6 +128,9 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   const hasPaymentRange = paymentFrom !== undefined || paymentTo !== undefined;
   const eligible = records.filter(record => (status === undefined || record.status === status)
     && (selectedPaymentId === undefined || record.paymentId === selectedPaymentId)
+    && (selectedStatementId === undefined
+      || (typeof record.statementEntryId === 'string' && record.statementEntryId.toLowerCase() === selectedStatementId)
+      || record.linkedStatementId === selectedStatementId)
     && (minimum === null || BigInt(record.amountMinor) >= minimum)
     && (maximum === null || BigInt(record.amountMinor) <= maximum)
     && (!hasPaymentRange || (record.paymentOn

@@ -44,6 +44,8 @@ Use `asOf=AAAA-MM-DD` para conferir a posição das solicitações de depreciaç
 
 Use `reviewTiming=1` para incluir `reviewDays`, em texto decimal. O tempo é contado em períodos completos de 24 horas desde a abertura da solicitação até o parecer ou, para pendências, até o momento da consulta. Sem solicitação vigente, o campo é nulo. `minPendingDays` aceita de 0 a 3650 e seleciona somente solicitações pendentes que atingiram o mínimo, antes do resumo e da paginação. O painel e a exportação JSON usam o mesmo recorte.
 
+Use `minScheduledMinor` e `maxScheduledMinor` para consultar uma faixa inclusiva do valor previsto, em unidades monetárias mínimas por ativo. Informe inteiros não negativos em texto. A faixa é aplicada antes dos totais e da paginação, e pode ser combinada com o filtro de moeda.
+
 ## Aquisição por aporte em bens
 
 O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido como aporte de capital em bens. A solicitação guarda a referência do documento de aporte, a data, o custo e a moeda cadastrados e as contas analíticas escolhidas. A referência do documento fica exclusiva na empresa enquanto a solicitação estiver em revisão ou contabilizada. A rejeição permite corrigir e reenviar a solicitação.

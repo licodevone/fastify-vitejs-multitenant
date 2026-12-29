@@ -503,6 +503,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Manutenção. A fila de bases de custo de peças reconstitui o estado e o parecer disponíveis no fim da data de corte em UTC.
 - Operação técnica. As contagens de cobertura abrem o detalhamento da fonte e da situação selecionadas no painel e no download.
 
+- Compras. A conferência bancária da nota encontra pagamentos pelo UUID do extrato informado no documento ou pelo vínculo encontrado no extrato.
+- Logística. O detalhamento de prazos filtra pela situação operacional do embarque e pelo identificador exato da expedição, com resumo integral da carga.
+- Dados mestres. Produtos e parceiros admitem faixa inclusiva de idade da trilha vigente, com o mesmo recorte no painel e na exportação.
+- Patrimônio. A cobertura de depreciação filtra e totaliza ativos pela faixa de valor previsto em unidades monetárias mínimas.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

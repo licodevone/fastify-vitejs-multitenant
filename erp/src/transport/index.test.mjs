@@ -601,6 +601,25 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(overdueEvidence.summary, [
       { deadlineStatus: 'OVERDUE', shipmentCount: 1 }, { deadlineStatus: 'UPCOMING', shipmentCount: 1 },
     ]);
+    const referenceSelection = { shipmentStatus: 'READY', shipmentId: ' E-1 ', limit: '1' };
+    const referencePage = await getTransportLoadDeadlineEvidence(db, receiver, overdue.id, referenceSelection);
+    assert.deepEqual(referencePage.filters, { deadlineStatus: 'ALL', afterPosition: null, limit: 1, shipmentStatus: 'READY', shipmentId: 'E-1' });
+    assert.equal(referencePage.filteredCount, 2);
+    assert.equal(referencePage.nextAfterPosition, 1);
+    assert.deepEqual(referencePage.summary, initial.summary);
+    const referenceNextPage = await getTransportLoadDeadlineEvidence(db, receiver, overdue.id,
+      { ...referenceSelection, afterPosition: String(referencePage.nextAfterPosition) });
+    assert.deepEqual(referenceNextPage.shipments, [initial.shipments[1]]);
+    assert.equal(referenceNextPage.filteredCount, 2);
+    for (const shipmentId of ['E-', 'e-1']) {
+      assert.equal((await getTransportLoadDeadlineEvidence(db, receiver, overdue.id, { shipmentId })).filteredCount, 0);
+    }
+    await assert.rejects(getTransportLoadDeadlineEvidence(null, receiver, overdue.id, { shipmentStatus: 'CANCELLED' }),
+      { code: 'INVALID_TRANSPORT_SHIPMENT_STATUS' });
+    for (const shipmentId of [' ', 'x'.repeat(121), 'E-1\0', 1]) {
+      await assert.rejects(getTransportLoadDeadlineEvidence(null, receiver, overdue.id, { shipmentId }),
+        { code: 'INVALID_TRANSPORT_SHIPMENT_REFERENCE' });
+    }
     for (const invalid of [{ deadlineStatus: 'MISSING' }, { afterPosition: '31' }, { limit: '0' }]) {
       await assert.rejects(getTransportLoadDeadlineEvidence(null, receiver, overdue.id, invalid),
         { code: 'INVALID_TRANSPORT_SHIPMENT_DEADLINE_FILTER' });
@@ -624,6 +643,13 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       { timing: '1', deadlineStatus: 'OVERDUE' });
     assert.ok(Number.isInteger(dispatchedTiming.shipments[0].transitMinutes));
     assert.ok(dispatchedTiming.shipments[0].transitMinutes >= 0);
+    const dispatchedShipment = await getTransportLoadDeadlineEvidence(db, receiver, overdue.id,
+      { shipmentStatus: 'DISPATCHED', shipmentId: 'E-1', deadlineStatus: 'OVERDUE' });
+    assert.deepEqual(dispatchedShipment.shipments.map(row => row.transportId), [overdue.transports[0].id]);
+    assert.equal(dispatchedShipment.filteredCount, 1);
+    assert.deepEqual(dispatchedShipment.summary, initial.summary);
+    assert.equal((await getTransportLoadDeadlineEvidence(db, receiver, overdue.id,
+      { shipmentStatus: 'DISPATCHED', deadlineStatus: 'UPCOMING' })).filteredCount, 0);
     const inTransitFilters = { pendingStage: 'DISPATCHED', status: 'OVERDUE', limit: 1 };
     const inTransit = await listTransportLoadDeadlines(db, receiver, inTransitFilters);
     assert.equal(inTransit.pendingStage, 'DISPATCHED');

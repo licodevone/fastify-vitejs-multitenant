@@ -6,6 +6,7 @@ const roles = new Set(['transport_dispatcher', 'transport_receiver']);
 const statuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_DEADLINE']);
 const shipmentDeadlineStatuses = new Set([...statuses, 'ON_TIME_DELIVERED', 'LATE_DELIVERED']);
 const pendingStages = new Set(['READY', 'DISPATCHED']);
+const shipmentStatuses = new Set([...pendingStages, 'DELIVERED']);
 const promiseCoverages = new Set(['COMPLETE', 'PARTIAL', 'MISSING']);
 const shipmentPageSize = 30;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -121,7 +122,7 @@ export async function exportTransportLoadDeadlines(db, actor, filters) {
 }
 
 export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
-  { deadlineStatus = 'ALL', afterPosition, limit = shipmentPageSize, timing } = {}) {
+  { deadlineStatus = 'ALL', afterPosition, limit = shipmentPageSize, timing, shipmentStatus, shipmentId } = {}) {
   const scope = deadlineScope(actor);
   if (!validId(loadId)) {
     fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');
@@ -134,6 +135,13 @@ export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
   }
   if (timing !== undefined && timing !== '1') {
     fail(400, 'Use timing=1 para consultar a diferença de prazo e o tempo em trânsito.', 'INVALID_TRANSPORT_SHIPMENT_DEADLINE_TIMING');
+  }
+  if (shipmentStatus !== undefined && !shipmentStatuses.has(shipmentStatus)) {
+    fail(400, 'Selecione uma situação válida do embarque.', 'INVALID_TRANSPORT_SHIPMENT_STATUS');
+  }
+  const shipmentReference = typeof shipmentId === 'string' ? shipmentId.trim() : undefined;
+  if (shipmentId !== undefined && (!shipmentReference || shipmentReference.length > 120 || shipmentReference.includes('\0'))) {
+    fail(400, 'Informe o identificador da expedição com até 120 caracteres.', 'INVALID_TRANSPORT_SHIPMENT_REFERENCE');
   }
   const { rows: [report] } = await db.query(`${localClock}, selected_load AS (
       SELECT load.id AS "loadId", load.reference, load.status AS "loadStatus", load.carrier_name AS "carrierName",
@@ -159,7 +167,9 @@ export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
     ), groups AS (
       SELECT "deadlineStatus", count(*)::integer AS "shipmentCount" FROM members GROUP BY "deadlineStatus"
     ), matched AS (
-      SELECT * FROM members WHERE $4 = 'ALL' OR "deadlineStatus" = $4
+      SELECT * FROM members WHERE ($4 = 'ALL' OR "deadlineStatus" = $4)
+        AND ($8::text IS NULL OR status = $8)
+        AND ($9::text IS NULL OR "shipmentId" = $9)
     ), page AS (
       SELECT * FROM matched WHERE ($5::integer IS NULL OR position > $5) ORDER BY position LIMIT $6
     )
@@ -168,10 +178,12 @@ export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
       (SELECT count(*)::integer FROM matched) AS "filteredCount",
       ARRAY(SELECT CASE WHEN $7::boolean THEN to_jsonb(page) ELSE to_jsonb(page) - ARRAY['promiseVarianceDays', 'transitMinutes'] END
         FROM page ORDER BY position) AS shipments
-    FROM selected_load`, [...scope, loadId, deadlineStatus, after ?? null, size + 1, timing === '1']);
+    FROM selected_load`, [...scope, loadId, deadlineStatus, after ?? null, size + 1, timing === '1',
+    shipmentStatus ?? null, shipmentReference ?? null]);
   if (!report) fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');
   const shipments = report.shipments.slice(0, size);
   return { schemaVersion: 1, ...report, filters: { deadlineStatus, afterPosition: after ?? null, limit: size,
-    ...(timing === '1' ? { timing } : {}) }, shipments,
+    ...(timing === '1' ? { timing } : {}), ...(shipmentStatus === undefined ? {} : { shipmentStatus }),
+    ...(shipmentReference === undefined ? {} : { shipmentId: shipmentReference }) }, shipments,
     nextAfterPosition: report.shipments.length > size ? shipments.at(-1).position : null };
 }

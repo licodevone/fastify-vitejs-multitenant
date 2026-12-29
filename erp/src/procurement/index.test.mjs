@@ -55,6 +55,34 @@ test('a conferência de pagamentos recorta a data UTC independentemente da data 
   await assert.rejects(inspect({ issueBreakdown: '0' }), { code: 'INVALID_PURCHASE_INVOICE_BANK_ISSUE_BREAKDOWN' });
 });
 
+test('a conferência de pagamentos localiza ambos os lados de um vínculo divergente', async () => {
+  const recordedId = 'd11f6f8a-4016-4ea0-af88-e7db76830be7';
+  const linkedId = '35be0852-7c26-4aed-9314-4a475fa986b6';
+  const purchase = { ...branch, id: 'PO-1', currency: 'BRL', invoices: [{ id: 'N1' }], payments: [
+    { id: 'P-1', invoiceId: 'N1', status: 'RECONCILED', amountMinor: 200,
+      reconciliation: { bankStatement: { id: recordedId } } },
+    { id: 'P-2', invoiceId: 'N1', status: 'RECORDED', amountMinor: 300 },
+  ] };
+  const db = { query: async (_sql, parameters) => {
+    assert.deepEqual(parameters, [branch.companyId, branch.branchId, purchase.id, [recordedId], ['P-1', 'P-2']]);
+    return { rows: [{ id: linkedId, currency: 'BRL', direction: 'DEBIT', amountMinor: '200',
+      purchaseId: purchase.id, paymentId: 'P-1', postedOn: '2026-12-22' }] };
+  } };
+  const inspect = filters => inspectPurchaseInvoiceBankCoverage(db, actor('controller'), purchase, 'N1', filters);
+  const complete = await inspect();
+  const selected = await inspect({ statementEntryId: recordedId.toUpperCase(), issue: 'STATEMENT_MISSING', limit: '1' });
+  assert.deepEqual(selected.filters, { statementEntryId: recordedId, issue: 'STATEMENT_MISSING', limit: 1 });
+  assert.deepEqual(selected.selection, { count: 1, amountMinor: '200' });
+  assert.deepEqual(selected.summary, complete.summary);
+  assert.equal(selected.nextCursor, null);
+  assert.deepEqual(selected.records.map(row => [row.paymentId, row.statementEntryId, row.linkedStatementId]),
+    [['P-1', recordedId, linkedId]]);
+  const linked = await inspect({ statementEntryId: linkedId, postedFrom: '2026-12-22', postedTo: '2026-12-22' });
+  assert.deepEqual(linked.records, selected.records);
+  assert.deepEqual((await inspect({ statementEntryId: linkedId, paymentId: 'P-2' })).records, []);
+  await assert.rejects(inspect({ statementEntryId: '35be0852' }), { code: 'INVALID_PURCHASE_INVOICE_BANK_STATEMENT_ID' });
+});
+
 function submitted() {
   return apply(apply(null, 'create', 'requester', createPayload), 'submit', 'requester');
 }

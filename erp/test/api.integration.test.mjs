@@ -746,12 +746,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partnerAuditWindowExport.filters.auditFrom, partnerAuditDay);
   assert.equal(partnerAuditWindowExport.partners[0].auditRecordedAt, partnerAuditWindow.partners[0].auditRecordedAt);
   assert.ok(!JSON.stringify(partnerAuditWindowExport).includes(partner.taxId));
-  const partnerAgeQuery = `${partnerAuditWindowQuery}&minAuditAgeDays=0`;
+  const partnerAgeQuery = `${partnerAuditWindowQuery}&minAuditAgeDays=0&maxAuditAgeDays=0`;
   const partnerAgePage = await get(`/api/catalog/partners?${partnerAgeQuery}`, otherBranch);
   const partnerAgeExport = await get(`/api/catalog/partners/export?${partnerAgeQuery}`, otherBranch);
   assert.equal(partnerAgePage.total, '1');
   assert.equal(partnerAgePage.partners[0].auditAgeDays, 0);
   assert.equal(partnerAgeExport.filters.minAuditAgeDays, 0);
+  assert.equal(partnerAgeExport.filters.maxAuditAgeDays, 0);
   assert.equal(partnerAgeExport.partners[0].auditAgeDays, 0);
   assert.ok(!JSON.stringify(partnerAgeExport).includes(partner.taxId));
   assert.equal((await get(`/api/catalog/partners?${partnerAuditQuery}&minAuditAgeDays=1`, otherBranch)).total, '0');
@@ -803,11 +804,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true, unit: 'un', limit: 1,
       auditCoverage: '1', auditStatus: 'MATCHED' }, ...productAudit,
   });
-  const productAgeQuery = `${productAuditQuery}&minAuditAgeDays=0`;
+  const productAgeQuery = `${productAuditQuery}&minAuditAgeDays=0&maxAuditAgeDays=0`;
   const productAgePage = await get(`/api/catalog/products?${productAgeQuery}`, otherBranch);
   const productAgeExport = await get(`${productCatalogExport}?${productAgeQuery}`, otherBranch);
   assert.equal(productAgePage.products[0].auditAgeDays, 0);
   assert.equal(productAgeExport.filters.minAuditAgeDays, 0);
+  assert.equal(productAgeExport.filters.maxAuditAgeDays, 0);
   assert.deepEqual(productAgeExport.products, productAgePage.products);
   assert.equal((await get('/api/catalog/products?minAuditAgeDays=-1', otherBranch, 400)).code, 'INVALID_CATALOG_AUDIT_AGE');
   const productUpdate = await post(masterData, '/api/catalog/products/CX-01/revisions', { version: 1, name: 'Caixa revisada' });
@@ -5556,6 +5558,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(selectedAssetCoverage.assets.map(row => row.assetId), [fixedAssetId]);
   assert.equal(selectedAssetCoverage.filters.currency, 'BRL');
   assert.deepEqual(await get(`${assetCoverageQuery}&download=1`, assetManager), selectedAssetCoverage);
+  const plannedDepreciationRange = `${assetCoverageQuery}&minScheduledMinor=3001&maxScheduledMinor=3001`;
+  const plannedDepreciation = await get(plannedDepreciationRange, assetManager);
+  assert.deepEqual(plannedDepreciation.assets, selectedAssetCoverage.assets);
+  assert.deepEqual(await get(`${plannedDepreciationRange}&download=1`, assetManager), plannedDepreciation);
+  assert.deepEqual((await get(`${assetCoverageQuery}&maxScheduledMinor=3000`, assetManager)).summary, []);
   const matchingDepreciationPath = `${depreciationCoveragePath}&amountState=MATCHED`;
   const matchingDepreciation = await get(matchingDepreciationPath, assetManager);
   assert.equal(matchingDepreciation.assets.find(row => row.assetId === fixedAssetId).amountDifferenceMinor, '0');
@@ -6485,6 +6492,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(purchaseBankFile.statusCode, 200, purchaseBankFile.payload);
   assert.match(purchaseBankFile.headers['content-disposition'], /conferencia-bancaria-nota-compra\.json/);
   assert.deepEqual(purchaseBankFile.json(), purchaseBankCoverage);
+  const purchaseStatementQuery = `${purchaseBankPath}&statementEntryId=${correctEntry.id}&limit=1`;
+  const purchaseStatementPage = await get(purchaseStatementQuery, controller);
+  assert.deepEqual(purchaseStatementPage.records, [matchedBankRow]);
+  assert.deepEqual(purchaseStatementPage.summary, purchaseBankCoverage.summary);
+  assert.deepEqual(await get(`${purchaseStatementQuery}&download=1`, controller), purchaseStatementPage);
   const paymentDay = new Date(matchedPurchasePayment.occurredAt).toISOString().slice(0, 10);
   const paymentDateQuery = '&' + new URLSearchParams({ paymentFrom: paymentDay, paymentTo: paymentDay, limit: '1' });
   const purchaseBankByPaymentDate = await get(purchaseBankPath + paymentDateQuery, controller);
@@ -11020,6 +11032,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(timedShipments.filters.timing, '1');
   assert.ok(timedShipments.shipments.every(row => row.promiseVarianceDays === null && row.transitMinutes === null));
   assert.deepEqual(await get(`${timedShipmentsPath}&download=1`, dispatcher), timedShipments);
+  const exactShipmentId = loadDeadlineEvidence.shipments[0].shipmentId;
+  const exactShipmentQuery = new URLSearchParams({ shipmentStatus: 'READY', shipmentId: exactShipmentId });
+  const exactShipmentPage = await get(`${loadDeadlineEvidencePath}?${exactShipmentQuery}`, dispatcher);
+  assert.deepEqual(exactShipmentPage.shipments, [loadDeadlineEvidence.shipments[0]]);
+  assert.equal(exactShipmentPage.filteredCount, 1);
+  assert.deepEqual(exactShipmentPage.summary, loadDeadlineEvidence.summary);
+  assert.deepEqual(await get(`${loadDeadlineEvidencePath}?${exactShipmentQuery}&download=1`, dispatcher), exactShipmentPage);
   const firstLoadShipmentPage = await get(`${loadDeadlineEvidencePath}?deadlineStatus=NO_DEADLINE&limit=1`, dispatcher);
   assert.equal(firstLoadShipmentPage.filteredCount, 2);
   assert.equal(firstLoadShipmentPage.shipments.length, 1);

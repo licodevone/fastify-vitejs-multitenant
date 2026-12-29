@@ -133,6 +133,16 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   const searchedTail = await coverage({ currency: 'USD', q: 'paged-', cursor: searched.nextCursor });
   assert.deepEqual(searchedTail.assets, nextPage.assets);
   assert.deepEqual(searchedTail.summary, searched.summary);
+  const scheduledSelection = { currency: 'USD', minScheduledMinor: '9007199254740991', maxScheduledMinor: '9007199254740991' };
+  const scheduledPage = await coverage(scheduledSelection);
+  assert.deepEqual(scheduledPage.assets, page.assets);
+  assert.deepEqual(scheduledPage.summary, page.summary);
+  assert.deepEqual(scheduledPage.filters, { status: null, ...scheduledSelection });
+  assert.deepEqual((await coverage({ ...scheduledSelection, cursor: scheduledPage.nextCursor })).assets, nextPage.assets);
+  assert.deepEqual((await coverage({ currency: 'USD', maxScheduledMinor: '9007199254740990' })).summary, []);
+  for (const filters of [{ minScheduledMinor: '1.5' }, { maxScheduledMinor: '12\n' }, { minScheduledMinor: '2', maxScheduledMinor: '1' }]) {
+    await assert.rejects(coverage(filters), { code: 'INVALID_ASSET_DEPRECIATION_SCHEDULED_AMOUNT' });
+  }
   assert.deepEqual((await coverage({ currency: 'BRL', q: 'ATIVO DE TESTE' })).assets, postedCoverage.assets);
   for (const filters of [{ currency: 'BRL', q: 'paged-' }, { q: '%' }, { q: '_' }]) {
     const empty = await coverage(filters);

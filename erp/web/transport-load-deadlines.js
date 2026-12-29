@@ -31,7 +31,9 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
     const form = element('form', undefined, 'filter');
     const consult = element('button', 'Consultar embarques', 'secondary');
     consult.type = 'submit';
-    form.append(field('deadlineStatus', 'Cumprimento do prazo', { choices: [['ALL', 'Todos'], ...Object.entries(shipmentDeadlineLabels)] }), consult);
+    form.append(field('deadlineStatus', 'Cumprimento do prazo', { choices: [['ALL', 'Todos'], ...Object.entries(shipmentDeadlineLabels)] }),
+      field('shipmentStatus', 'Situação do embarque', { optional: true, choices: [['', 'Todas'], ...Object.entries(shipmentLabels)] }),
+      field('shipmentId', 'Identificador exato da expedição', { optional: true, maxLength: 120 }), consult);
     let initialized = false;
     async function fetchEvidence(params) {
       if (consult.disabled) return;
@@ -66,7 +68,14 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
       } catch (error) { evidence.textContent = error.message; }
       finally { consult.disabled = false; }
     }
-    const selected = () => new URLSearchParams([...new FormData(form), ['limit', '10'], ['timing', '1']]);
+    const selected = () => {
+      const params = new URLSearchParams({ limit: '10', timing: '1' });
+      for (const [name, input] of new FormData(form)) {
+        const value = input.trim();
+        if (value) params.set(name, value);
+      }
+      return params;
+    };
     form.addEventListener('submit', event => {
       event.preventDefault();
       void fetchEvidence(selected());

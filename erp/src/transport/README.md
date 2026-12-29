@@ -108,6 +108,8 @@ Em cada carga, **Conferir embarques** usa `GET /api/transport/load-deadlines/:id
 
 A conferência de embarques aceita `deadlineStatus` para filtrar pelo cumprimento, `limit` de 1 a 30 e `afterPosition` para continuar pela posição do vínculo. `nextAfterPosition` indica a próxima página, ou `null` no fim. `filteredCount` totaliza os embarques no recorte e `summary` agrupa todos os vínculos ativos da carga por faixa de prazo. O painel e o JSON mantêm esses totais em todas as páginas.
 
+Use `shipmentStatus=READY|DISPATCHED|DELIVERED` para selecionar a situação do embarque e `shipmentId` para buscar o identificador exato da expedição, com até 120 caracteres. Os filtros podem ser usados juntos e combinados com `deadlineStatus`. A seleção é aplicada antes da paginação e do cálculo de `filteredCount` e preserva o resumo de toda a carga.
+
 `timing=1` mostra a diferença em dias civis entre a promessa e a data local de entrega ou de consulta. Um valor positivo indica atraso. O resultado também mostra minutos completos desde o despacho até a entrega ou a consulta para embarques em trânsito. Embarques sem promessa ou sem despacho têm, respectivamente, diferença ou duração nulas. O painel e o JSON usam o mesmo recorte.
 
 ## Cobertura da contratação de frete

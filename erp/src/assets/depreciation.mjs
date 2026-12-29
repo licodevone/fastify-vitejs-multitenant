@@ -89,7 +89,7 @@ export async function listAssetDepreciation(db, actor, assetId, selection) {
 }
 
 export async function readDepreciationCoverage(db, actor, {
-  period, status, cursor, amountState, currency, q, reviewTiming, minPendingDays,
+  period, status, cursor, amountState, currency, q, reviewTiming, minPendingDays, minScheduledMinor, maxScheduledMinor,
 } = {}) {
   const params = scope(actor);
   if (typeof period !== 'string' || period.length !== 7 || !month.test(period)) {
@@ -100,6 +100,14 @@ export async function readDepreciationCoverage(db, actor, {
   }
   if (amountState !== undefined && !amountStates.has(amountState)) {
     fail(400, 'Informe uma situação válida para a conferência do valor previsto.', 'INVALID_ASSET_DEPRECIATION_AMOUNT_STATE');
+  }
+  for (const bound of [minScheduledMinor, maxScheduledMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || bound.trim() !== bound || !/^(0|[1-9][0-9]{0,18})$/.test(bound))) {
+      fail(400, 'Informe valores inteiros de até 19 dígitos em unidades monetárias mínimas.', 'INVALID_ASSET_DEPRECIATION_SCHEDULED_AMOUNT');
+    }
+  }
+  if (minScheduledMinor !== undefined && maxScheduledMinor !== undefined && BigInt(minScheduledMinor) > BigInt(maxScheduledMinor)) {
+    fail(400, 'O valor previsto mínimo deve ser menor ou igual ao máximo.', 'INVALID_ASSET_DEPRECIATION_SCHEDULED_AMOUNT');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 50 || /\s/.test(cursor) || !assetTag.test(cursor))) {
     fail(400, 'Informe uma identificação patrimonial válida para avançar.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_CURSOR');
@@ -153,6 +161,7 @@ export async function readDepreciationCoverage(db, actor, {
     SELECT * FROM coverage WHERE ($4::text IS NULL OR status = $4)
       AND ($6::text IS NULL OR $6 = 'ALL' OR "amountState" = $6)
       AND ($10::int IS NULL OR (status = 'PENDING' AND created_at <= statement_timestamp() - $10 * interval '24 hours'))
+      AND ($11::numeric IS NULL OR amount >= $11) AND ($12::numeric IS NULL OR amount <= $12)
   ), summary AS (
     SELECT currency, status, count(*)::text AS "assetCount", sum(amount)::text AS "scheduledMinor"
     FROM filtered GROUP BY currency, status
@@ -167,12 +176,13 @@ export async function readDepreciationCoverage(db, actor, {
       || CASE WHEN $9::boolean THEN ARRAY[]::text[] ELSE ARRAY['reviewDays'] END
     ) FROM page ORDER BY "assetTag") AS assets`,
   [...params, `${period}-01`, status ?? null, cursor ?? null, amountState ?? null, currency ?? null, term ?? null,
-    reviewTiming === '1' || minimum !== undefined, minimum ?? null]);
+    reviewTiming === '1' || minimum !== undefined, minimum ?? null, minScheduledMinor ?? null, maxScheduledMinor ?? null]);
   const assets = result.assets.slice(0, 100);
   const truncated = result.assets.length > 100;
   return { schemaVersion: 1, period, filters: { status: status ?? null, ...(cursor === undefined ? {} : { cursor }),
     ...(amountState === undefined ? {} : { amountState }), ...(currency === undefined ? {} : { currency }),
     ...(reviewTiming === undefined ? {} : { reviewTiming }), ...(minimum === undefined ? {} : { minPendingDays: minimum }),
+    ...(minScheduledMinor === undefined ? {} : { minScheduledMinor }), ...(maxScheduledMinor === undefined ? {} : { maxScheduledMinor }),
     ...(term === undefined ? {} : { q: term }) },
     summary: result.summary, assets, truncated, ...(truncated ? { nextCursor: assets.at(-1).assetTag } : {}) };
 }

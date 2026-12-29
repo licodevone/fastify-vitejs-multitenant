@@ -766,6 +766,8 @@ function renderAssetDepreciationCoverage({ api, element, field, button, makeTabl
     field("currency", "Moeda do ativo", { optional: true, maxLength: 3 }),
     field("q", "Trecho do nome ou da identificação", { optional: true, maxLength: 160 }),
     field("amountState", "Conferência do valor previsto", { choices: [["ALL", "Todas"], ...Object.entries(amountStates)] }),
+    field("minScheduledMinor", "Valor previsto mínimo em unidades monetárias mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
+    field("maxScheduledMinor", "Valor previsto máximo em unidades monetárias mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("reviewTiming", "Tempo até o parecer", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar dias completos"]] }),
     field("minPendingDays", "Mínimo de dias completos em revisão", { type: "number", min: 0, max: 3650, optional: true }), submit);
   const output = element("div");

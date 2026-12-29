@@ -15,7 +15,7 @@ const auditSummaryQuery = `SELECT jsonb_build_object(
   'divergent', (count(*) FILTER (WHERE "auditStatus" = 'DIVERGENT'))::text) FROM filtered`;
 const auditDateRange = (from, to) => `AND (${from}::date IS NULL OR "auditRecordedAt" >= (${from}::date::timestamp AT TIME ZONE 'UTC'))
   AND (${to}::date IS NULL OR "auditRecordedAt" < ((${to}::date + 1)::timestamp AT TIME ZONE 'UTC'))`;
-const auditAge = minimum => `CASE WHEN ${minimum}::integer IS NOT NULL
+const auditAge = (minimum, maximum) => `CASE WHEN coalesce(${minimum}::integer, ${maximum}::integer) IS NOT NULL
   THEN floor(extract(epoch FROM (statement_timestamp() - change.occurred_at)) / 86400)::integer END`;
 
 function text(value, label, max) {
@@ -82,7 +82,11 @@ function catalogActive(value) {
   fail(400, 'Informe uma situação válida para o cadastro.', 'INVALID_CATALOG_ACTIVE');
 }
 
-function catalogAuditFilters({ auditCoverage, auditStatus, auditFrom, auditTo, minAuditAgeDays }) {
+function catalogAuditAge(value) {
+  return typeof value === 'string' && /^(0|[1-9]\d{0,4})$/.test(value) ? Number(value) : value;
+}
+
+function catalogAuditFilters({ auditCoverage, auditStatus, auditFrom, auditTo, minAuditAgeDays, maxAuditAgeDays }) {
   if (auditCoverage !== undefined && auditCoverage !== '1') {
     fail(400, 'Use auditCoverage=1 para incluir a cobertura da trilha.', 'INVALID_CATALOG_AUDIT_COVERAGE');
   }
@@ -93,13 +97,15 @@ function catalogAuditFilters({ auditCoverage, auditStatus, auditFrom, auditTo, m
     || (auditFrom !== undefined && auditTo !== undefined && auditFrom > auditTo)) {
     fail(400, 'Informe datas válidas em ordem crescente para o registro da trilha em UTC.', 'INVALID_CATALOG_AUDIT_WINDOW');
   }
-  const age = typeof minAuditAgeDays === 'string' && /^(0|[1-9]\d{0,4})$/.test(minAuditAgeDays) ? Number(minAuditAgeDays) : minAuditAgeDays;
-  if (age !== undefined && (!Number.isInteger(age) || age < 0 || age > 36500)) {
-    fail(400, 'Informe uma idade mínima de 0 a 36500 dias completos para a trilha.', 'INVALID_CATALOG_AUDIT_AGE');
+  const minimum = catalogAuditAge(minAuditAgeDays);
+  const maximum = catalogAuditAge(maxAuditAgeDays);
+  if ([minimum, maximum].some(age => age !== undefined && (!Number.isInteger(age) || age < 0 || age > 36500))
+    || (minimum !== undefined && maximum !== undefined && minimum > maximum)) {
+    fail(400, 'Informe uma faixa de idade válida de 0 a 36500 dias completos para a trilha.', 'INVALID_CATALOG_AUDIT_AGE');
   }
   return { ...(auditCoverage === undefined ? {} : { auditCoverage }), ...(auditStatus === undefined ? {} : { auditStatus }),
     ...(auditFrom === undefined ? {} : { auditFrom }), ...(auditTo === undefined ? {} : { auditTo }),
-    ...(age === undefined ? {} : { minAuditAgeDays: age }) };
+    ...(minimum === undefined ? {} : { minAuditAgeDays: minimum }), ...(maximum === undefined ? {} : { maxAuditAgeDays: maximum }) };
 }
 
 function partnerRegistryFilters(cursor, { id, kind: partnerKind, taxCountry, active, name, limit, ...audit }) {
@@ -119,10 +125,10 @@ function partnerRegistryFilters(cursor, { id, kind: partnerKind, taxCountry, act
 }
 
 async function readPartnerPage(pool, actor, {
-  cursor, id, kind: partnerKind, taxCountry, active, name, limit, auditCoverage, auditStatus, auditFrom, auditTo, minAuditAgeDays,
+  cursor, id, kind: partnerKind, taxCountry, active, name, limit, auditCoverage, auditStatus, auditFrom, auditTo, minAuditAgeDays, maxAuditAgeDays,
 }, columns) {
   const size = limit ?? 100;
-  const aged = minAuditAgeDays !== undefined;
+  const aged = minAuditAgeDays !== undefined || maxAuditAgeDays !== undefined;
   const dated = auditFrom !== undefined || auditTo !== undefined || aged;
   const includeAudit = auditCoverage === '1' || auditStatus !== undefined || dated;
   const counted = limit !== undefined || dated;
@@ -133,7 +139,7 @@ async function readPartnerPage(pool, actor, {
          AND ($5::text IS NULL OR tax_country = $5) AND ($6::boolean IS NULL OR active = $6)
          AND ($7::text IS NULL OR strpos(lower(name), lower($7)) > 0)
      ), checked AS NOT MATERIALIZED (
-       SELECT p.*, change.occurred_at AS "auditRecordedAt", ${auditAge('$14')} AS "auditAgeDays",
+       SELECT p.*, change.occurred_at AS "auditRecordedAt", ${auditAge('$14', '$15')} AS "auditAgeDays",
          CASE WHEN $10::boolean THEN CASE WHEN change.id IS NULL THEN 'MISSING'
          WHEN change.after_snapshot @> jsonb_build_object('id', p.id, 'taxCountry', p."taxCountry",
            'kind', p.kind, 'active', p.active, 'version', p.version) THEN 'MATCHED' ELSE 'DIVERGENT' END END AS "auditStatus"
@@ -142,6 +148,7 @@ async function readPartnerPage(pool, actor, {
      ), filtered AS NOT MATERIALIZED (
        SELECT * FROM checked WHERE ($11::text IS NULL OR "auditStatus" = $11) ${auditDateRange('$12', '$13')}
          AND ($14::integer IS NULL OR "auditAgeDays" >= $14)
+         AND ($15::integer IS NULL OR "auditAgeDays" BETWEEN 0 AND $15)
      ), page AS (
        SELECT * FROM filtered WHERE $2::uuid IS NULL OR id > $2 ORDER BY id LIMIT $8
      ) SELECT page.*, counts.total, counts."auditSummary" FROM (
@@ -149,7 +156,7 @@ async function readPartnerPage(pool, actor, {
          CASE WHEN $10::boolean THEN (${auditSummaryQuery}) END AS "auditSummary"
      ) counts LEFT JOIN page ON true ORDER BY id`,
     [actor.companyId, cursor, id ?? null, partnerKind ?? null, taxCountry ?? null, active ?? null, name ?? null, size + 1,
-      counted, includeAudit, auditStatus ?? null, auditFrom ?? null, auditTo ?? null, minAuditAgeDays ?? null],
+      counted, includeAudit, auditStatus ?? null, auditFrom ?? null, auditTo ?? null, minAuditAgeDays ?? null, maxAuditAgeDays ?? null],
   );
   const partners = rows[0].id ? rows.slice(0, size).map(({ company_id, total, auditSummary, auditStatus, auditRecordedAt, auditAgeDays, ...partner }) =>
     ({ ...partner, ...(includeAudit ? { auditStatus } : {}), ...(dated ? { auditRecordedAt } : {}),
@@ -186,10 +193,10 @@ function productRegistryFilters(cursor, { sku, name, active, unit, limit, ...aud
 }
 
 async function readProductPage(pool, actor, {
-  cursor, sku, name, active, unit, limit, auditCoverage, auditStatus, auditFrom, auditTo, minAuditAgeDays,
+  cursor, sku, name, active, unit, limit, auditCoverage, auditStatus, auditFrom, auditTo, minAuditAgeDays, maxAuditAgeDays,
 }) {
   const size = limit ?? 100;
-  const aged = minAuditAgeDays !== undefined;
+  const aged = minAuditAgeDays !== undefined || maxAuditAgeDays !== undefined;
   const dated = auditFrom !== undefined || auditTo !== undefined || aged;
   const includeAudit = auditCoverage === '1' || auditStatus !== undefined || dated;
   const counted = limit !== undefined || dated;
@@ -200,7 +207,7 @@ async function readProductPage(pool, actor, {
          AND ($5::boolean IS NULL OR active = $5) AND ($6::text IS NULL OR lower(unit) = lower($6))
      ), checked AS NOT MATERIALIZED (
        SELECT p.sku, p.name, p.unit, p.active, p.version, change.occurred_at AS "auditRecordedAt",
-         ${auditAge('$13')} AS "auditAgeDays",
+         ${auditAge('$13', '$14')} AS "auditAgeDays",
          CASE WHEN $9::boolean THEN CASE WHEN change.id IS NULL THEN 'MISSING'
            WHEN change.after_snapshot @> jsonb_build_object('sku', p.sku, 'name', p.name, 'unit', p.unit,
              'active', p.active, 'version', p.version) THEN 'MATCHED' ELSE 'DIVERGENT' END END AS "auditStatus"
@@ -209,6 +216,7 @@ async function readProductPage(pool, actor, {
      ), filtered AS NOT MATERIALIZED (
        SELECT * FROM checked WHERE ($10::text IS NULL OR "auditStatus" = $10) ${auditDateRange('$11', '$12')}
          AND ($13::integer IS NULL OR "auditAgeDays" >= $13)
+         AND ($14::integer IS NULL OR "auditAgeDays" BETWEEN 0 AND $14)
      ), page AS (
        SELECT * FROM filtered WHERE $2::text IS NULL OR sku > $2 ORDER BY sku LIMIT $7
      ) SELECT page.*, counts.total, counts."auditSummary" FROM (
@@ -216,7 +224,7 @@ async function readProductPage(pool, actor, {
          CASE WHEN $9::boolean THEN (${auditSummaryQuery}) END AS "auditSummary"
      ) counts LEFT JOIN page ON true ORDER BY sku`,
     [actor.companyId, cursor, sku ?? null, name ?? null, active ?? null, unit ?? null, size + 1, counted,
-      includeAudit, auditStatus ?? null, auditFrom ?? null, auditTo ?? null, minAuditAgeDays ?? null],
+      includeAudit, auditStatus ?? null, auditFrom ?? null, auditTo ?? null, minAuditAgeDays ?? null, maxAuditAgeDays ?? null],
   );
   const products = rows[0].sku ? rows.slice(0, size).map(({ total, auditSummary, auditStatus, auditRecordedAt, auditAgeDays, ...product }) =>
     ({ ...product, ...(includeAudit ? { auditStatus } : {}), ...(dated ? { auditRecordedAt } : {}),

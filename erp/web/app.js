@@ -6180,7 +6180,9 @@ function renderCatalogSection(type) {
     field("auditFrom", "Registro da trilha a partir de (UTC)", { optional: true, type: "date", value: filters.auditFrom ?? "" }),
     field("auditTo", "Registro da trilha até (UTC)", { optional: true, type: "date", value: filters.auditTo ?? "" }),
     field("minAuditAgeDays", "Idade mínima da trilha (dias completos)", { optional: true, type: "number", min: 0, max: 36500,
-      value: filters.minAuditAgeDays ?? "" }), search);
+      value: filters.minAuditAgeDays ?? "" }),
+    field("maxAuditAgeDays", "Idade máxima da trilha (dias completos)", { optional: true, type: "number", min: 0, max: 36500,
+      value: filters.maxAuditAgeDays ?? "" }), search);
   let loading = false;
   async function loadPage(selection, cursor, trigger) {
     if (loading) return;
@@ -6210,7 +6212,7 @@ function renderCatalogSection(type) {
     void loadPage(selection, null, search);
   });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
-  const aged = filters.minAuditAgeDays !== undefined;
+  const aged = filters.minAuditAgeDays !== undefined || filters.maxAuditAgeDays !== undefined;
   const dated = Boolean(filters.auditFrom || filters.auditTo || aged);
   const rows = data[type].map((record) => {
     const dossier = element("a", "Baixar dossiê em JSON", "secondary");
@@ -8191,6 +8193,7 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
   form.append(field("status", "Situação da conferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("issue", "Divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
     field("paymentId", "Identificador exato do pagamento", { optional: true, maxLength: 120 }),
+    field("statementEntryId", "UUID do lançamento no extrato", { optional: true, maxLength: 36 }),
     field("paymentFrom", "Pagamento registrado a partir de (UTC)", { optional: true, type: "date" }),
     field("paymentTo", "Pagamento registrado até (UTC)", { optional: true, type: "date" }),
     field("postedFrom", "Lançamento no extrato a partir de", { optional: true, type: "date" }),
@@ -8223,8 +8226,9 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
       }
       if (selection) output.append(element("p", `${selection.count} pagamento(s) neste recorte · ${accountingMoney(selection.amountMinor, currency)}`));
       if (records.length) {
-        output.append(makeTable(["Pagamento", "Registro em UTC", "Valor", "Situação", "Lançamento no extrato", "Data no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
-          row.paymentId, row.paymentOn ?? "—", accountingMoney(row.amountMinor, currency), statuses[row.status], row.statement?.id ?? "—",
+        output.append(makeTable(["Pagamento", "Registro em UTC", "Valor", "Situação", "Extrato no pagamento", "Vínculo no extrato", "Data no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
+          row.paymentId, row.paymentOn ?? "—", accountingMoney(row.amountMinor, currency), statuses[row.status],
+          row.statementEntryId ?? "—", row.linkedStatementId ?? "—",
           row.statement?.postedOn ?? "—",
           row.statement ? accountingMoney(row.statement.amountMinor, row.statement.currency) : "—",
           row.issues.map(code => issues[code]).join(", ") || "—",
