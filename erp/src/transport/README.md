@@ -64,6 +64,8 @@ O histórico aceita `reference` para busca literal e sem distinção entre maiú
 
 Com `asOf=AAAA-MM-DD`, o cadastro e o JSON mostram as contratações e os eventos existentes ao fim dessa data em UTC. A situação, os filtros, os totais e a indicação de contratação ativa usam o mesmo corte. As ações de solicitação e revisão ficam disponíveis na consulta atual.
 
+Use `contractActions=1` na consulta e na exportação para ver, em cada contratação, a disponibilidade e o primeiro bloqueio de `confirm`, `reject` e `cancel` para o perfil autenticado. O painel oferece os comandos conforme esse diagnóstico. A consulta e os comandos compartilham os critérios de perfil, autoria, situação, expedições, carga e transportadora conforme a ação. As ações ficam bloqueadas no corte histórico.
+
 ## Desempenho de transportadoras
 
 O despacho pode registrar a data local prometida de entrega no momento da criação do transporte, no campo opcional `promisedDeliveryOn` no formato AAAA-MM-DD. O prazo fica congelado, e o detalhe do transporte exibe a data registrada. Registros antigos e novos sem prazo permanecem na contagem de despachos e entregas. A classificação de pontualidade usa somente registros com prazo explícito.

@@ -46,25 +46,57 @@ async function loadRow(db, scoped, loadId, lock = false) {
   return load;
 }
 
-async function requireReadyShipments(client, loadId) {
+async function shipmentBlocker(client, loadId, lock) {
   const { rows } = await client.query(
     `SELECT record.status FROM erp_transport_load_shipment shipment
      JOIN erp_transport_record record ON record.id = shipment.transport_record_id
-     WHERE shipment.load_id = $1 AND shipment.cancelled_at IS NULL ORDER BY record.id FOR UPDATE OF record`, [loadId],
+     WHERE shipment.load_id = $1 AND shipment.cancelled_at IS NULL ORDER BY record.id${lock ? ' FOR UPDATE OF record' : ''}`, [loadId],
   );
-  if (!rows.length || rows.some(row => row.status !== 'READY')) {
-    fail(409, 'Todas as expedições precisam estar aguardando despacho.', 'FREIGHT_CONTRACT_SHIPMENTS_NOT_READY');
-  }
+  return !rows.length || rows.some(row => row.status !== 'READY') ? 'FREIGHT_CONTRACT_SHIPMENTS_NOT_READY' : null;
 }
 
-async function requireContractableLoad(client, scoped, loadId, load) {
-  if (load.status !== 'RELEASED') fail(409, 'Libere a carga antes de contratar o frete.', 'FREIGHT_CONTRACT_LOAD_NOT_RELEASED');
-  await requireReadyShipments(client, loadId);
+async function contractableLoadBlocker(client, scoped, loadId, load, lock) {
+  if (load.status !== 'RELEASED') return 'FREIGHT_CONTRACT_LOAD_NOT_RELEASED';
+  const shipmentIssue = await shipmentBlocker(client, loadId, lock);
+  if (shipmentIssue) return shipmentIssue;
   const { rowCount } = await client.query(
-    `SELECT id FROM erp_partner WHERE company_id = $1 AND id = $2 AND active AND kind IN ('supplier','both') FOR SHARE`,
+    `SELECT id FROM erp_partner WHERE company_id = $1 AND id = $2 AND active AND kind IN ('supplier','both')${lock ? ' FOR SHARE' : ''}`,
     [scoped[0], load.carrier_id],
   );
-  if (!rowCount) fail(409, 'A transportadora não está ativa.', 'FREIGHT_CONTRACT_CARRIER_UNAVAILABLE');
+  return rowCount ? null : 'FREIGHT_CONTRACT_CARRIER_UNAVAILABLE';
+}
+
+const actionErrors = {
+  FREIGHT_CONTRACT_ACCESS_DENIED: [403, 'Seu perfil não tem acesso a esta operação de contratação.'],
+  FREIGHT_CONTRACT_SEGREGATION: [403, 'A decisão exige uma identidade diferente da autoria.'],
+  FREIGHT_CONTRACT_STATE_CONFLICT: [409, 'A contratação está em uma situação incompatível com esta ação.'],
+  FREIGHT_CONTRACT_LOAD_NOT_RELEASED: [409, 'Libere a carga antes de contratar o frete.'],
+  FREIGHT_CONTRACT_SHIPMENTS_NOT_READY: [409, 'Todas as expedições precisam estar aguardando despacho.'],
+  FREIGHT_CONTRACT_CARRIER_UNAVAILABLE: [409, 'A transportadora não está ativa.'],
+};
+
+function requireActionAvailable(blocker) {
+  if (blocker) fail(...actionErrors[blocker], blocker);
+}
+
+function contractActionBlocker(actor, contract, action) {
+  if (action !== 'cancel' && actor.role !== 'transport_receiver') return 'FREIGHT_CONTRACT_ACCESS_DENIED';
+  if (actor.role === 'transport_receiver' && contract.createdBy === actor.id) return 'FREIGHT_CONTRACT_SEGREGATION';
+  if (contract.status === 'PENDING' || (action === 'cancel' && actor.role === 'transport_receiver' && contract.status === 'CONFIRMED')) return null;
+  return 'FREIGHT_CONTRACT_STATE_CONFLICT';
+}
+
+async function describeContractActions(db, actor, scoped, loadId, load, contracts, asOf) {
+  const decision = (contract, action) => asOf ? 'FREIGHT_CONTRACT_HISTORICAL_READ_ONLY' : contractActionBlocker(actor, contract, action);
+  const needsConfirmation = contracts.some(contract => decision(contract, 'confirm') === null);
+  const needsCancellation = contracts.some(contract => contract.status === 'CONFIRMED' && decision(contract, 'cancel') === null);
+  const confirmation = needsConfirmation ? await contractableLoadBlocker(db, scoped, loadId, load, false) : null;
+  const cancellation = needsCancellation ? await shipmentBlocker(db, loadId, false) : null;
+  return contracts.map(contract => ({ ...contract, contractActions: Object.fromEntries([...statusByAction.keys()].map(action => {
+    const blocker = decision(contract, action) ?? (action === 'confirm' ? confirmation
+      : action === 'cancel' && contract.status === 'CONFIRMED' ? cancellation : null);
+    return [action, { allowed: blocker === null, blocker }];
+  })) }));
 }
 
 async function findContract(db, scoped, loadId, contractId) {
@@ -83,8 +115,11 @@ async function recordEvent(client, actor, id, action, status, reason) {
   );
 }
 
-async function readFreightContracts(db, actor, loadId, { status, reference, limit, cursor, asOf } = {}) {
+async function readFreightContracts(db, actor, loadId, { status, reference, limit, cursor, asOf, contractActions } = {}) {
   const scoped = scope(actor);
+  if (contractActions !== undefined && contractActions !== '1') {
+    fail(400, 'Use contractActions=1 para consultar a disponibilidade das ações.', 'INVALID_FREIGHT_CONTRACT_ACTION_DIAGNOSIS');
+  }
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as contratações de frete.', 'INVALID_FREIGHT_CONTRACT_STATUS');
   }
@@ -101,7 +136,7 @@ async function readFreightContracts(db, actor, loadId, { status, reference, limi
   }
   const after = cursor?.toLowerCase();
   const paged = limit !== undefined || after !== undefined || asOf !== undefined;
-  await loadRow(db, scoped, loadId);
+  const load = await loadRow(db, scoped, loadId);
   const { rows } = await db.query(`WITH cutoff AS (
       SELECT (($9::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), scoped AS NOT MATERIALIZED (
@@ -133,9 +168,10 @@ async function readFreightContracts(db, actor, loadId, { status, reference, limi
     [...scoped, loadId, status ?? null, size + 1, term ?? null, after ?? null, paged, asOf ?? null],
   );
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de contratação desta carga.', 'INVALID_FREIGHT_CONTRACT_CURSOR');
-  const contracts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, activeContract, ...row }) => row) : [];
+  let contracts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, activeContract, ...row }) => row) : [];
+  if (contractActions === '1') contracts = await describeContractActions(db, actor, scoped, loadId, load, contracts, asOf);
   const truncated = rows.length > size;
-  const filters = Object.fromEntries(Object.entries({ status, reference: term, limit: limit === undefined ? undefined : size, cursor: after, asOf })
+  const filters = Object.fromEntries(Object.entries({ status, reference: term, limit: limit === undefined ? undefined : size, cursor: after, asOf, contractActions })
     .filter(([, value]) => value !== undefined));
   return { filters, registry: { contracts, truncated, ...(asOf === undefined ? {} : { asOf }), ...(paged ? { total: rows[0].total,
     activeContract: rows[0].activeContract, nextCursor: truncated ? contracts.at(-1).id : null } : {}) } };
@@ -261,7 +297,7 @@ export async function createFreightContract(client, actor, loadId, payload = {})
   const reference = text(payload.reference, 'a referência interna', 100);
   const reason = text(payload.reason, 'a justificativa', 400);
   const load = await loadRow(client, scoped, loadId, true);
-  await requireContractableLoad(client, scoped, loadId, load);
+  requireActionAvailable(await contractableLoadBlocker(client, scoped, loadId, load, true));
   const { rows: [estimate] } = await client.query(
     `SELECT estimate.id, estimate.revision, estimate.currency, estimate.total_minor::text AS "totalMinor",
        estimate.base_minor::text AS "baseMinor", estimate.distance_km AS "distanceKm", estimate.per_km_minor::text AS "perKmMinor",
@@ -296,14 +332,9 @@ export async function actOnFreightContract(client, actor, loadId, contractId, ac
   const reason = text(payload.reason, 'a justificativa', 400);
   const load = await loadRow(client, scoped, loadId, true);
   const current = await findContract(client, scoped, loadId, contractId);
-  if (actor.role === 'transport_receiver' && current.createdBy === actor.id) {
-    fail(403, 'A decisão exige uma identidade diferente da autoria.', 'FREIGHT_CONTRACT_SEGREGATION');
-  }
-  if (current.status !== 'PENDING' && !(action === 'cancel' && actor.role === 'transport_receiver' && current.status === 'CONFIRMED')) {
-    fail(409, 'A contratação está em uma situação incompatível com esta ação.', 'FREIGHT_CONTRACT_STATE_CONFLICT');
-  }
-  if (action === 'confirm') await requireContractableLoad(client, scoped, loadId, load);
-  if (action === 'cancel' && current.status === 'CONFIRMED') await requireReadyShipments(client, loadId);
+  requireActionAvailable(contractActionBlocker(actor, current, action));
+  if (action === 'confirm') requireActionAvailable(await contractableLoadBlocker(client, scoped, loadId, load, true));
+  if (action === 'cancel' && current.status === 'CONFIRMED') requireActionAvailable(await shipmentBlocker(client, loadId, true));
   await client.query('UPDATE erp_transport_freight_contract SET status = $2 WHERE id = $1', [contractId, nextStatus]);
   await recordEvent(client, actor, contractId, action, nextStatus, reason);
   return findContract(client, scoped, loadId, contractId);

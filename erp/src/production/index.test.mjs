@@ -665,6 +665,11 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const payload = { stepSequence: 1, actualMinutes: 21, reference: 'TEMPO-001', reason };
     const record = (actor, body) => transaction(db, client => recordRouteExecution(client, actor, order.id, body));
     const stepAction = (actor, sequence, action) => transaction(db, client => actOnRouteStep(client, actor, order.id, sequence, action, { reason }));
+    const withActions = { stepActions: '1' };
+    const allowed = { allowed: true, blocker: null };
+    const denied = blocker => ({ allowed: false, blocker });
+    const draftActions = await getRouteExecution(db, operator, order.id, withActions);
+    assert.deepEqual(draftActions.steps[0].actions.recordTime, denied('ROUTE_EXECUTION_ORDER_NOT_RELEASED'));
     const worklist = options => listRouteExecutionWorklist(db, planner, { sku: 'AA', ...options });
     assert.ok(!(await worklist()).steps.some(step => step.orderId === order.id));
     await assert.rejects(listRouteExecutionWorklist(db, { ...planner, role: 'requester' }), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
@@ -774,6 +779,20 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await assert.rejects(exportRouteExecutionWorklist(db, planner, { limit: 51 }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     assert.deepEqual(await worklist({ orderId: randomUUID(), stepSequence: 2 }), emptyTimingPage);
     assert.deepEqual(await listRouteExecutionWorklist(db, other, { orderId: order.id, stepSequence: 2 }), emptyTimingPage);
+    const availableActions = await getRouteExecution(db, operator, order.id, withActions);
+    assert.deepEqual(availableActions.steps.map(step => step.actions), [
+      { start: allowed, finish: denied('ROUTE_STEP_INVALID_TRANSITION'), recordTime: allowed },
+      { start: denied('ROUTE_STEP_PREDECESSOR_PENDING'), finish: denied('ROUTE_STEP_INVALID_TRANSITION'), recordTime: allowed },
+    ]);
+    assert.deepEqual(await exportRouteExecution(db, operator, order.id, withActions), {
+      schemaVersion: 1, orderId: order.id, filters: { cursor: null, ...withActions }, ...availableActions,
+    });
+    assert.deepEqual((await getRouteExecution(db, manager, order.id, withActions)).steps[0].actions.start,
+      denied('ROUTE_EXECUTION_ACCESS_DENIED'));
+    assert.deepEqual((await getRouteExecution(db, { ...operator, id: manager.id }, order.id, withActions)).steps[0].actions.recordTime,
+      denied('PRODUCTION_SEGREGATION'));
+    await assert.rejects(getRouteExecution(db, other, order.id, withActions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(getRouteExecution(db, operator, order.id, { stepActions: '0' }), { code: 'INVALID_ROUTE_STEP_ACTIONS' });
     await assert.rejects(stepAction(manager, 1, 'start'), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(stepAction(other, 1, 'start'), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
     await assert.rejects(stepAction({ ...operator, id: manager.id }, 1, 'start'), { code: 'PRODUCTION_SEGREGATION' });
@@ -822,6 +841,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(started.lifecycleStatus, 'IN_PROGRESS');
     assert.equal(started.startedBy, operator.id);
     assert.equal(started.startReason, reason);
+    assert.deepEqual((await getRouteExecution(db, operator, order.id, withActions)).steps[0].actions.finish, allowed);
     assert.equal((await worklist({ lifecycleStatus: 'IN_PROGRESS' })).steps.find(step => step.orderId === order.id).stepSequence, 1);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, false);
     assert.deepEqual(await worklist(ready), emptyTimingPage);
@@ -830,6 +850,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(finished.startedAt, started.startedAt);
     assert.deepEqual(await worklist({ orderId: order.id, minRunningMinutes: '0' }), emptyTimingPage);
     assert.ok(finished.finishedAt >= finished.startedAt);
+    assert.deepEqual((await getRouteExecution(db, operator, order.id, withActions)).steps[1].actions.start, allowed);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, true);
     assert.equal((await worklist({ orderId: order.id, stepSequence: 2 })).steps[0].canStart, true);
     assert.deepEqual(await worklist(waiting), emptyTimingPage);

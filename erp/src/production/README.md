@@ -14,6 +14,8 @@ Quando existe roteiro ativo, suas etapas e durações ficam congeladas na ordem.
 
 `GET /api/production/orders/:id/route-execution/export` baixa a consulta em JSON versionado. O arquivo identifica a ordem e o cursor consultado, preserva as permissões e inclui a autoria dos apontamentos, os eventos de início e encerramento exibidos por etapa e os totais de todo o roteiro. A página inclui até 50 apontamentos e `nextCursor` aponta para a próxima página quando há registros anteriores.
 
+Use `stepActions=1` na consulta ou na exportação para obter `actions.start`, `actions.finish` e `actions.recordTime` em cada etapa. O painel mostra as ações permitidas e o primeiro bloqueio do perfil autenticado, conforme a liberação da ordem, a segregação de autoria, a etapa atual e o predecessor. O comando revalida esses critérios na transação e confere os dados do formulário, inclusive a unicidade da referência de apontamento.
+
 `GET /api/production/route-execution/worklist` lista as etapas congeladas das ordens liberadas da filial, na sequência do roteiro. Aceita filtros combináveis `sku`, `orderId` (UUID completo), `stepSequence` (inteiro de 1 a 50), `status` (`NO_RECORDED_TIME` ou `WITH_RECORDED_TIME`) e `lifecycleStatus` (`NOT_STARTED`, `IN_PROGRESS` ou `FINISHED`). O limite de 1 a 50 aplica-se ao resultado filtrado. A fila mostra os minutos previstos, os minutos apontados, a quantidade de apontamentos e a elegibilidade para início conforme o predecessor do roteiro congelado.
 
 O filtro `readiness=READY_TO_START|WAITING_FOR_PREDECESSOR` seleciona etapas ainda sem início no painel, na consulta e no JSON. A etapa fica pronta quando é a primeira do roteiro ou quando a anterior foi encerrada. A situação acompanha o estado atual da execução.

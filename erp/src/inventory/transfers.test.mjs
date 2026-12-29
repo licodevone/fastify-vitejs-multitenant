@@ -49,6 +49,13 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   assert.deepEqual((await listStockTransfers(db, target)).transfers, []);
   assert.deepEqual(await exportStockTransfer(db, controller, order.id.toUpperCase()), { schemaVersion: 1, transfer: order });
   const check = { movementCheck: '1' };
+  const diagnose = async (actor, options = {}) => (await exportStockTransfer(db, actor, order.id, { workflowActions: '1', ...options })).workflowActions;
+  const available = { allowed: true, blocker: null };
+  assert.deepEqual(await diagnose(main), { dispatch: available, cancel: available,
+    receive: { allowed: false, blocker: 'STOCK_TRANSFER_WRONG_BRANCH' } });
+  assert.equal((await diagnose(controller)).dispatch.blocker, 'STOCK_TRANSFER_ACCESS_DENIED');
+  assert.ok(Object.values(await diagnose(main, { asOf: order.createdAt.toISOString().slice(0, 10) }))
+    .every(action => !action.allowed && action.blocker === 'STOCK_TRANSFER_HISTORICAL_READ_ONLY'));
   assert.deepEqual((await exportStockTransfer(db, controller, order.id, check)).movementCheck, { status: 'NO_MOVEMENTS', entries: [] });
   await assert.rejects(exportStockTransfer(db, target, order.id), { code: 'STOCK_TRANSFER_NOT_FOUND' });
   await assert.rejects(exportStockTransfer(db, target, order.id, check), { code: 'STOCK_TRANSFER_NOT_FOUND' });
@@ -72,6 +79,8 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   assert.equal(await count(main, 'A'), 3);
   assert.equal(await count(target, 'A'), 0);
   assert.equal((await listStockTransfers(db, target)).transfers[0].status, 'IN_TRANSIT');
+  assert.deepEqual((await diagnose(target)).receive, available);
+  assert.equal((await diagnose({ ...target, id: main.id })).receive.blocker, 'STOCK_TRANSFER_SEGREGATION');
   const sentCheck = await exportStockTransfer(db, target, order.id, check);
   assert.deepEqual(sentCheck.movementCheck.entries.map(row => [row.branchId, row.expectedDelta, row.recordedDelta, row.status]),
     [['main', '-2', '-2', 'MATCHED']]);

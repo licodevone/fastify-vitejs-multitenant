@@ -1036,19 +1036,32 @@ export function renderManufacturingRoutings(routings, { actor, api, element, fie
   return section;
 }
 
-export function renderRouteExecution(order, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderRouteExecution(order, { api, element, button, makeTable, openOperationalForm, activityDate }) {
   const path = `/api/production/orders/${encodeURIComponent(order.id)}/route-execution`;
   const details = element("details");
   details.append(element("summary", `Revisão ${order.routing.revision}`));
-  if (actor.role === "production_operator" && order.status === "RELEASED") details.append(button("Registrar tempo por etapa",
-    () => openOperationalForm("Registrar tempo real de fabricação", path, [
-      { name: "step", label: "Etapa", unpack: true, options: { choices: order.routing.steps.map(step => [
-        JSON.stringify({ stepSequence: step.sequence }), `${step.sequence} · ${step.description}`,
-      ]) } },
-      { name: "actualMinutes", label: "Minutos realizados", options: { type: "number", min: 1 } },
-      { name: "reference", label: "Referência do apontamento" },
-      { name: "reason", label: "Justificativa" },
-    ])));
+  const stageLabels = { NOT_STARTED: "Sem início", IN_PROGRESS: "Em execução", FINISHED: "Encerrada" };
+  const blockers = { ROUTE_EXECUTION_ACCESS_DENIED: "A ação exige o perfil de operador.",
+    ROUTE_EXECUTION_ORDER_NOT_RELEASED: "A ordem precisa estar liberada.",
+    PRODUCTION_SEGREGATION: "A ação exige um operador diferente de quem criou ou liberou a ordem.",
+    ROUTE_STEP_PREDECESSOR_PENDING: "A etapa anterior precisa estar encerrada." };
+  function controlsFor(step) {
+    const controls = element("div");
+    if (step.actions.recordTime.allowed) controls.append(button("Registrar tempo", () =>
+      openOperationalForm(`Registrar tempo da etapa ${step.sequence}`, path, [
+        { name: "actualMinutes", label: "Minutos realizados", options: { type: "number", min: 1, max: 10080 } },
+        { name: "reference", label: "Referência do apontamento", options: { maxLength: 100 } },
+        { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+      ], "", { stepSequence: step.sequence })));
+    else controls.append(element("p", blockers[step.actions.recordTime.blocker]));
+    if (step.lifecycleStatus === "FINISHED") return controls;
+    const action = step.lifecycleStatus === "NOT_STARTED" ? "start" : "finish";
+    const title = action === "start" ? "Iniciar etapa" : "Encerrar etapa";
+    if (step.actions[action].allowed) controls.append(button(title, () => openOperationalForm(`${title} ${step.sequence}`,
+      `${path}/steps/${step.sequence}/actions/${action}`, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }])));
+    else if (step.actions.recordTime.allowed) controls.append(element("p", blockers[step.actions[action].blocker]));
+    return controls;
+  }
   const totals = element("div");
   const history = element("div");
   const status = element("p");
@@ -1061,11 +1074,12 @@ export function renderRouteExecution(order, { actor, api, element, button, makeT
     more.disabled = true;
     details.dataset.loading = "true";
     try {
-      const query = append ? `?${new URLSearchParams({ cursor })}` : "";
+      const query = `?${new URLSearchParams({ stepActions: "1", ...(append ? { cursor } : {}) })}`;
       const data = await api(path + query);
       if (!append) {
-        totals.replaceChildren(makeTable(["Etapa", "Minutos previstos", "Minutos realizados", "Apontamentos"],
-          data.steps.map(step => [step.description, step.durationMinutes, step.actualMinutes, step.entryCount])));
+        totals.replaceChildren(makeTable(["Etapa", "Minutos previstos", "Minutos realizados", "Apontamentos", "Situação", "Ações"],
+          data.steps.map(step => [step.description, step.durationMinutes, step.actualMinutes, step.entryCount,
+            stageLabels[step.lifecycleStatus], controlsFor(step)])));
         const gate = data.completionGate;
         if (gate.required) totals.append(element("p", gate.ready ? "Todas as etapas do roteiro foram encerradas."
           : `Encerre as etapas ${gate.pendingStepSequences.join(", ")} antes de concluir a ordem.`));
@@ -1289,23 +1303,35 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
-        const evidenceQuery = new URLSearchParams({ movementCheck: "1", ...(asOf ? { asOf } : {}) });
+        const evidenceQuery = new URLSearchParams({ movementCheck: "1", workflowActions: "1", ...(asOf ? { asOf } : {}) });
         const evidencePath = `${path}/${encodeURIComponent(transfer.id)}/export?${evidenceQuery}`;
         const evidence = element("a", "Baixar dossiê da transferência em JSON", "secondary");
         evidence.href = evidencePath;
         const reconciliation = element("details");
         const reconciliationOutput = element("div");
         reconciliationOutput.setAttribute("aria-live", "polite");
-        reconciliation.append(element("summary", "Conferir movimentos físicos"), reconciliationOutput);
+        reconciliation.append(element("summary", "Conferir movimentos e ações"), reconciliationOutput);
         reconciliation.addEventListener("toggle", async () => {
           if (!reconciliation.open || reconciliation.dataset.loading) return;
           reconciliation.dataset.loading = "true";
           reconciliationOutput.textContent = "Conferindo movimentos…";
           try {
-            const { movementCheck } = await api(evidencePath);
+            const { movementCheck, workflowActions, transfer: current } = await api(evidencePath);
             const checkLabels = { MATCHED: "Conferente", MISSING: "Movimento ausente", EXTRA: "Movimento excedente",
               DIVERGENT: "Divergente", NO_MOVEMENTS: "Sem movimentos" };
             reconciliationOutput.replaceChildren(element("p", checkLabels[movementCheck.status]));
+            if (!asOf) {
+              const actionLabels = { STOCK_TRANSFER_ACCESS_DENIED: "Exige o perfil de estoque", STOCK_TRANSFER_WRONG_BRANCH: "Pertence à outra filial",
+                STOCK_TRANSFER_STATE: "Indisponível nesta etapa", STOCK_TRANSFER_SEGREGATION: "Exige pessoa diferente de quem expediu" };
+              reconciliationOutput.append(makeTable(["Ação", "Perfil, filial e situação"], Object.entries(workflowActions).map(([action, option]) => [
+                action === "receive" ? "Receber" : labels[action], option.allowed ? "Disponível" : actionLabels[option.blocker] ?? option.blocker,
+              ])));
+              for (const action of ["dispatch", "cancel"]) {
+                if (workflowActions[action].allowed) reconciliationOutput.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
+                  `${path}/${encodeURIComponent(current.id)}/actions/${action}`, [reason])));
+              }
+              if (workflowActions.receive.allowed) reconciliationOutput.append(renderReceiptForm(current));
+            }
             if (movementCheck.entries.length) reconciliationOutput.append(makeTable(
               ["Filial", "SKU", "Variação esperada", "Variação registrada", "Diferença", "Conferência"], movementCheck.entries.map(row => [
                 row.branchId === transfer.originBranchId ? transfer.originBranchName : transfer.destinationBranchName,
@@ -1316,11 +1342,6 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
           finally { delete reconciliation.dataset.loading; }
         });
         controls.append(evidence, reconciliation);
-        if (!asOf && warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
-          for (const action of ["dispatch", "cancel"]) controls.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
-            `${path}/${encodeURIComponent(transfer.id)}/actions/${action}`, [reason])));
-        }
-        if (!asOf && warehouse && transfer.status === "IN_TRANSIT" && transfer.destinationBranchId === actor.branchId) controls.append(renderReceiptForm(transfer));
         const history = element("details");
         const events = [[labels.create, activityDate(transfer.createdAt), transfer.createdBy, transfer.reason, "—", "—"], ...transfer.history.map(event => [
           labels[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason,

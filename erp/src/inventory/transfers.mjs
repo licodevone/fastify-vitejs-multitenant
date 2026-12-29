@@ -214,7 +214,18 @@ function reconcileTransferMovements(transfer, recorded) {
   return { status, entries };
 }
 
-export async function exportStockTransfer(db, actor, id, { asOf, movementCheck } = {}) {
+function transferWorkflowBlocker(actor, transfer, action, next, asOf) {
+  if (asOf !== undefined) return 'STOCK_TRANSFER_HISTORICAL_READ_ONLY';
+  if (actor.role !== 'warehouse') return 'STOCK_TRANSFER_ACCESS_DENIED';
+  if (transfer[next.branch] !== actor.branchId) return 'STOCK_TRANSFER_WRONG_BRANCH';
+  if (transfer.status !== next.status) return 'STOCK_TRANSFER_STATE';
+  if (action === 'receive' && transfer.history.some(event => event.action === 'dispatch' && event.actorId === actor.id)) {
+    return 'STOCK_TRANSFER_SEGREGATION';
+  }
+  return null;
+}
+
+export async function exportStockTransfer(db, actor, id, { asOf, movementCheck, workflowActions } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(400, 'Informe um identificador válido para a transferência.', 'INVALID_STOCK_TRANSFER');
@@ -223,8 +234,16 @@ export async function exportStockTransfer(db, actor, id, { asOf, movementCheck }
   if (movementCheck !== undefined && movementCheck !== '1') {
     fail(400, 'Use movementCheck=1 para conferir os movimentos físicos.', 'INVALID_STOCK_TRANSFER_MOVEMENT_CHECK');
   }
+  if (workflowActions !== undefined && workflowActions !== '1') {
+    fail(400, 'Use workflowActions=1 para conferir as etapas disponíveis.', 'INVALID_STOCK_TRANSFER_WORKFLOW_ACTIONS');
+  }
   const { stockMovements, ...transfer } = await getTransfer(db, params, id, asOf, movementCheck === '1');
+  const actions = workflowActions === '1' ? Object.fromEntries([...transitions].map(([action, next]) => {
+    const blocker = transferWorkflowBlocker(actor, transfer, action, next, asOf);
+    return [action, { allowed: blocker === null, blocker }];
+  })) : undefined;
   return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }), transfer,
+    ...(actions === undefined ? {} : { workflowActions: actions }),
     ...(movementCheck === '1' ? { movementCheck: reconcileTransferMovements(transfer, stockMovements) } : {}) };
 }
 
@@ -423,12 +442,11 @@ export async function actOnStockTransfer(client, actor, id, payload = {}) {
     AND (transfer.origin_branch_id = $2 OR transfer.destination_branch_id = $2) AND transfer.id = $3 FOR UPDATE`, [...params, id]);
   if (!locked.rowCount) fail(404, 'Transferência não encontrada nesta filial.', 'STOCK_TRANSFER_NOT_FOUND');
   const transfer = await getTransfer(client, params, id);
-  if (transfer[next.branch] !== actor.branchId) fail(403, 'A ação pertence à outra filial da transferência.', 'STOCK_TRANSFER_WRONG_BRANCH');
-  if (transfer.status !== next.status) fail(409, 'A situação atual da transferência não permite essa ação.', 'STOCK_TRANSFER_STATE');
+  const blocker = transferWorkflowBlocker(actor, transfer, action, next);
+  if (blocker === 'STOCK_TRANSFER_WRONG_BRANCH') fail(403, 'A ação pertence à outra filial da transferência.', blocker);
+  if (blocker === 'STOCK_TRANSFER_STATE') fail(409, 'A situação atual da transferência não permite essa ação.', blocker);
+  if (blocker === 'STOCK_TRANSFER_SEGREGATION') fail(403, 'O recebimento deve ser registrado por pessoa diferente de quem expediu.', blocker);
   if (action === 'receive') {
-    if (transfer.history.some(event => event.action === 'dispatch' && event.actorId === actor.id)) {
-      fail(403, 'O recebimento deve ser registrado por pessoa diferente de quem expediu.', 'STOCK_TRANSFER_SEGREGATION');
-    }
     const remaining = new Map(transfer.remainingItems.map(item => [itemKey(item), item.quantity]));
     const items = receiptItems ?? transfer.remainingItems;
     if (items.some(item => item.quantity > (remaining.get(itemKey(item)) ?? 0))) {

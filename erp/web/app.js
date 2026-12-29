@@ -4609,6 +4609,7 @@ function renderTrialBalanceComparison(month) {
 
 function renderCompanyPeriodClosingReadiness(month) {
   const section = element("section", undefined, "accounting-section");
+  section.tabIndex = -1;
   const path = "/api/accounting/period-closing-readiness";
   const message = element("p");
   message.setAttribute("role", "status");
@@ -4762,7 +4763,7 @@ function renderCompanyPeriodClosingReadiness(month) {
   const proposalStages = { NO_PROPOSAL: "Sem proposta", PENDING: "Aguardando parecer", REJECTED: "Rejeitada",
     AWAITING_POSTING: "Aprovada, aguardando contabilização", POSTED: "Contabilizada", REVERSED: "Estornada" };
   const closingQuery = () => new URLSearchParams({
-    period: month, proposalCoverage: "1", resultCoverage: "1", ledgerModuleCoverage: "1",
+    period: month, proposalCoverage: "1", resultCoverage: "1", ledgerModuleCoverage: "1", closureAction: "1",
     ...Object.fromEntries(Array.from(new FormData(controls)).filter(([, value]) => value)),
   });
   download.download = `prontidao-fechamento-${month}.json`;
@@ -4785,13 +4786,12 @@ function renderCompanyPeriodClosingReadiness(month) {
     message.textContent = "Consultando as filiais.";
     try {
       const report = await api(`${path}?${query}`);
-      if (report.periodStatus === "CLOSED") {
-        message.textContent = "Competência já fechada.";
-      } else {
-        const readiness = report.ready ? "Competência apta para fechamento." : "O fechamento da competência tem pendências.";
-        message.textContent = report.periodStatus === "UNREGISTERED"
-          ? `Competência ainda sem registro. ${readiness}` : readiness;
-      }
+      const closureBlockers = { ACCOUNTING_PERIOD_UNCHANGED: "Competência já fechada.",
+        ACCOUNTING_RECONCILIATION_REQUIRED: "Concilie as divergências entre os documentos e o razão.",
+        ACCOUNTING_RESULT_CLOSING_REQUIRED: "Resolva o encerramento de resultado pendente nas filiais." };
+      const readiness = report.closureAction.allowed ? "Competência apta para fechamento." : closureBlockers[report.closureAction.blocker];
+      message.textContent = report.periodStatus === "UNREGISTERED" ? `Competência ainda sem registro. ${readiness}` : readiness;
+      if (report.closureAction.allowed) result.append(button(accountingLabels.close, () => openAccountingCommand("close", month)));
       const { total, blocked, clear, byBlocker } = report.branchSummary;
       result.append(element("p", `${report.filteredCount} de ${total} filiais no recorte. Na empresa, ${blocked} com bloqueios e ${clear} sem bloqueios.`));
       if (blocked) result.append(makeTable(["Bloqueio", "Filiais na empresa"],
@@ -5613,9 +5613,10 @@ function renderAccounting(container) {
     }
   });
   header.append(title, filter, element("span", closed ? "Período fechado" : "Período aberto", "status"));
-  if (state.actor.role === "accounting_manager") {
-    const action = closed ? "reopen" : "close";
-    header.append(button(accountingLabels[action], () => openAccountingCommand(action, month)));
+  const closingReadiness = state.actor.role === "accounting_manager" ? renderCompanyPeriodClosingReadiness(month) : null;
+  if (closingReadiness) {
+    header.append(closed ? button(accountingLabels.reopen, () => openAccountingCommand("reopen", month))
+      : button("Conferir fechamento", () => closingReadiness.focus()));
   }
   const balanceSection = renderTrialBalanceByAccount(month, trialBalance);
   const entrySection = renderLedgerEntries(month, state.accounting);
@@ -5627,7 +5628,7 @@ function renderAccounting(container) {
     renderBalanceAccountMovements(month, "cash"), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
-  if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));
+  if (closingReadiness) check.after(closingReadiness);
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ actor: state.actor, api, element, field, button, makeTable, activityDate, openOperationalForm }));
   container.append(renderInventoryAdjustmentPostingRules({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));

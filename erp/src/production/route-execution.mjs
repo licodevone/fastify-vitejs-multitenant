@@ -54,14 +54,38 @@ export async function requireFinishedRouteSteps(client, order) {
   if (!gate.ready) fail(409, 'Encerre todas as etapas do roteiro antes de concluir a ordem.', 'PRODUCTION_ROUTE_STEPS_PENDING');
 }
 
-export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
+function routeOrderBlocker(actor, order) {
+  if (actor.role !== 'production_operator') return 'ROUTE_EXECUTION_ACCESS_DENIED';
+  if (order.status !== 'RELEASED') return 'ROUTE_EXECUTION_ORDER_NOT_RELEASED';
+  if ([order.created_by, order.released_by].includes(actor.id)) return 'PRODUCTION_SEGREGATION';
+  return null;
+}
+
+function predecessorSequence(steps, sequence) {
+  return steps.reduce((previous, candidate) => candidate.sequence < sequence ? Math.max(previous, candidate.sequence) : previous, 0);
+}
+
+function routeStepBlocker(action, currentStatus, predecessor, predecessorStatus) {
+  if (action === 'start' ? currentStatus !== 'NOT_STARTED' : currentStatus !== 'IN_PROGRESS') return 'ROUTE_STEP_INVALID_TRANSITION';
+  if (action === 'start' && predecessor && predecessorStatus !== 'FINISHED') return 'ROUTE_STEP_PREDECESSOR_PENDING';
+  return null;
+}
+
+function actionAvailability(blocker) {
+  return { allowed: blocker === null, blocker };
+}
+
+export async function getRouteExecution(db, actor, orderId, { cursor, stepActions } = {}) {
   const parameters = scope(actor, orderId, readers);
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
     fail(400, 'Cursor dos apontamentos inválido.', 'INVALID_ROUTE_EXECUTION_CURSOR');
   }
+  if (stepActions !== undefined && stepActions !== '1') {
+    fail(400, 'Use stepActions=1 para consultar as ações das etapas.', 'INVALID_ROUTE_STEP_ACTIONS');
+  }
   const { rows: [record] } = await db.query(
     `WITH scoped_order AS (
-       SELECT id, routing_snapshot FROM erp_production_order WHERE company_id = $1 AND branch_id = $2 AND id = $3
+       SELECT id, routing_snapshot, status, created_by, released_by FROM erp_production_order WHERE company_id = $1 AND branch_id = $2 AND id = $3
      ), execution AS (
        SELECT event.* FROM erp_production_route_execution event JOIN scoped_order ON scoped_order.id = event.order_id
      ), totals AS (
@@ -70,7 +94,7 @@ export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
      ), page AS (
        SELECT ${columns}, id AS sort_id FROM execution WHERE ($4::bigint IS NULL OR id < $4) ORDER BY sort_id DESC LIMIT $5
      )
-     SELECT order_row.routing_snapshot AS routing,
+     SELECT order_row.routing_snapshot AS routing, order_row.status, order_row.created_by, order_row.released_by,
        coalesce((SELECT jsonb_agg(to_jsonb(totals)) FROM totals), '[]') AS totals,
        coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sort_id' ORDER BY sort_id DESC) FROM page), '[]') AS entries,
        ARRAY(SELECT to_jsonb(step_event) FROM (
@@ -83,14 +107,25 @@ export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
   const steps = (record.routing?.steps ?? []).map(step => ({
     ...step, actualMinutes: '0', entryCount: '0', ...totals.get(step.sequence), ...lifecycle(record.lifecycle_events, step.sequence),
   }));
+  if (stepActions === '1') {
+    const orderBlocker = routeOrderBlocker(actor, record);
+    const statuses = new Map(steps.map(step => [step.sequence, step.lifecycleStatus]));
+    for (const step of steps) {
+      const predecessor = predecessorSequence(steps, step.sequence);
+      const blockerFor = action => orderBlocker ?? routeStepBlocker(action, step.lifecycleStatus, predecessor, statuses.get(predecessor));
+      step.actions = { start: actionAvailability(blockerFor('start')), finish: actionAvailability(blockerFor('finish')),
+        recordTime: actionAvailability(orderBlocker) };
+    }
+  }
   const entries = record.entries.slice(0, pageSize);
   return { routingRevision: record.routing?.revision ?? null, steps, entries, completionGate: completionGate(record.routing, record.lifecycle_events),
     nextCursor: record.entries.length > pageSize ? entries.at(-1).id : null };
 }
 
-export async function exportRouteExecution(db, actor, orderId, { cursor } = {}) {
-  const report = await getRouteExecution(db, actor, orderId, { cursor });
-  return { schemaVersion: 1, orderId: orderId.toLowerCase(), filters: { cursor: cursor ?? null }, ...report };
+export async function exportRouteExecution(db, actor, orderId, { cursor, stepActions } = {}) {
+  const report = await getRouteExecution(db, actor, orderId, { cursor, stepActions });
+  return { schemaVersion: 1, orderId: orderId.toLowerCase(),
+    filters: { cursor: cursor ?? null, ...(stepActions === undefined ? {} : { stepActions }) }, ...report };
 }
 
 async function readRouteExecutionWorklist(db, actor, {
@@ -263,24 +298,26 @@ export async function actOnRouteStep(client, actor, orderId, stepSequence, actio
     `SELECT status, created_by, released_by, routing_snapshot FROM erp_production_order
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, parameters);
   if (!order) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
-  if (order.status !== 'RELEASED') fail(409, 'A ordem precisa estar liberada para registrar o ciclo da etapa.', 'ROUTE_EXECUTION_ORDER_NOT_RELEASED');
-  if ([order.created_by, order.released_by].includes(actor.id)) {
-    fail(403, 'A etapa exige operador distinto do criador e de quem liberou a ordem.', 'PRODUCTION_SEGREGATION');
+  const orderBlocker = routeOrderBlocker(actor, order);
+  if (orderBlocker === 'ROUTE_EXECUTION_ORDER_NOT_RELEASED') {
+    fail(409, 'A ordem precisa estar liberada para registrar o ciclo da etapa.', orderBlocker);
+  }
+  if (orderBlocker === 'PRODUCTION_SEGREGATION') {
+    fail(403, 'A etapa exige operador distinto do criador e de quem liberou a ordem.', orderBlocker);
   }
   const steps = order.routing_snapshot?.steps ?? [];
   const step = steps.find(candidate => candidate.sequence === stepSequence);
   if (!step) fail(409, 'A etapa precisa constar no roteiro congelado da ordem.', 'ROUTE_EXECUTION_STEP_UNAVAILABLE');
-  const predecessor = steps.reduce((previous, candidate) =>
-    candidate.sequence < stepSequence ? Math.max(previous, candidate.sequence) : previous, 0);
+  const predecessor = predecessorSequence(steps, stepSequence);
   const { rows: events } = await client.query(
     `SELECT ${lifecycleColumns} FROM erp_production_route_step_event
      WHERE order_id = $1 AND step_sequence IN ($2, $3)`, [orderId, stepSequence, predecessor]);
-  const current = lifecycle(events, stepSequence);
-  if (action === 'start' ? current.lifecycleStatus !== 'NOT_STARTED' : current.lifecycleStatus !== 'IN_PROGRESS') {
-    fail(409, 'A ação não está disponível na situação atual da etapa.', 'ROUTE_STEP_INVALID_TRANSITION');
+  const blocker = routeStepBlocker(action, lifecycle(events, stepSequence).lifecycleStatus, predecessor, lifecycle(events, predecessor).lifecycleStatus);
+  if (blocker === 'ROUTE_STEP_INVALID_TRANSITION') {
+    fail(409, 'A ação não está disponível na situação atual da etapa.', blocker);
   }
-  if (action === 'start' && predecessor && lifecycle(events, predecessor).lifecycleStatus !== 'FINISHED') {
-    fail(409, 'Encerre a etapa anterior antes de iniciar a próxima.', 'ROUTE_STEP_PREDECESSOR_PENDING');
+  if (blocker === 'ROUTE_STEP_PREDECESSOR_PENDING') {
+    fail(409, 'Encerre a etapa anterior antes de iniciar a próxima.', blocker);
   }
   const { rows: [event] } = await client.query(`
     INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason)
@@ -301,9 +338,10 @@ export async function recordRouteExecution(client, actor, orderId, { stepSequenc
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, parameters,
   );
   if (!order) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
-  if (order.status !== 'RELEASED') fail(409, 'A ordem precisa estar liberada para apontar tempos.', 'ROUTE_EXECUTION_ORDER_NOT_RELEASED');
-  if ([order.created_by, order.released_by].includes(actor.id)) {
-    fail(403, 'O apontamento exige operador distinto do criador e de quem liberou a ordem.', 'PRODUCTION_SEGREGATION');
+  const blocker = routeOrderBlocker(actor, order);
+  if (blocker === 'ROUTE_EXECUTION_ORDER_NOT_RELEASED') fail(409, 'A ordem precisa estar liberada para apontar tempos.', blocker);
+  if (blocker === 'PRODUCTION_SEGREGATION') {
+    fail(403, 'O apontamento exige operador distinto do criador e de quem liberou a ordem.', blocker);
   }
   if (!order.routing_snapshot?.steps.some(step => step.sequence === stepSequence)) {
     fail(409, 'A etapa precisa constar no roteiro congelado da ordem.', 'ROUTE_EXECUTION_STEP_UNAVAILABLE');

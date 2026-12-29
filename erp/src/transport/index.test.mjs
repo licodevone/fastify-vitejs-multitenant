@@ -210,8 +210,32 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       }));
       await assert.rejects(decide(dispatcher, 'confirm'), { code: 'FREIGHT_CONTRACT_ACCESS_DENIED' });
       await assert.rejects(decide({ ...receiver, id: contract.createdBy }, 'confirm'), { code: 'FREIGHT_CONTRACT_SEGREGATION' });
+      const actionSelection = { contractActions: '1' };
+      const available = { allowed: true, blocker: null };
+      const blocked = blocker => ({ allowed: false, blocker });
+      const diagnosis = await listFreightContracts(db, receiver, load.id, actionSelection);
+      assert.deepEqual(diagnosis.contracts[0].contractActions, { confirm: available, reject: available, cancel: available });
+      assert.deepEqual((await listFreightContracts(db, dispatcher, load.id, actionSelection)).contracts[0].contractActions,
+        { confirm: blocked('FREIGHT_CONTRACT_ACCESS_DENIED'), reject: blocked('FREIGHT_CONTRACT_ACCESS_DENIED'), cancel: available });
+      assert.equal((await listFreightContracts(db, { ...receiver, id: contract.createdBy }, load.id, actionSelection))
+        .contracts[0].contractActions.confirm.blocker, 'FREIGHT_CONTRACT_SEGREGATION');
+      assert.deepEqual(await exportFreightContracts(db, receiver, load.id, actionSelection),
+        { schemaVersion: 1, loadId: load.id, filters: actionSelection, ...diagnosis });
+      await assert.rejects(listFreightContracts(db, receiver, load.id, { contractActions: '0' }),
+        { code: 'INVALID_FREIGHT_CONTRACT_ACTION_DIAGNOSIS' });
+      await transaction(db, async client => {
+        await client.query('SAVEPOINT test_unavailable_carrier');
+        await client.query('UPDATE erp_partner SET active = false WHERE id = $1', [load.carrierId]);
+        const { contracts: [pending] } = await listFreightContracts(client, receiver, load.id, actionSelection);
+        assert.deepEqual(pending.contractActions, { confirm: blocked('FREIGHT_CONTRACT_CARRIER_UNAVAILABLE'), reject: available, cancel: available });
+        await assert.rejects(actOnFreightContract(client, receiver, load.id, contract.id, 'confirm', { reason: 'Conferir transportadora' }),
+          { code: 'FREIGHT_CONTRACT_CARRIER_UNAVAILABLE' });
+        await client.query('ROLLBACK TO SAVEPOINT test_unavailable_carrier');
+      });
       const confirmed = await decide(receiver, 'confirm');
       assert.equal(confirmed.status, 'CONFIRMED');
+      assert.deepEqual((await listFreightContracts(db, receiver, load.id, actionSelection)).contracts[0].contractActions,
+        { confirm: blocked('FREIGHT_CONTRACT_STATE_CONFLICT'), reject: blocked('FREIGHT_CONTRACT_STATE_CONFLICT'), cancel: available });
       const hiddenContract = await listFreightContracts(db, receiver, load.id, { reference: 'outro', limit: '1' });
       assert.deepEqual(hiddenContract, { contracts: [], truncated: false, total: '0', activeContract: true, nextCursor: null });
       const confirmedCoverage = await readFreightContractCoverage(db, receiver, { carrierId: load.carrierId, coverage: 'CONFIRMED' });
@@ -317,6 +341,9 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       assert.deepEqual(await exportFreightContracts(db, receiver, load.id, cutoff), {
         schemaVersion: 1, loadId: load.id, filters: cutoff, ...asOfRegistry,
       });
+      const historicalActions = await listFreightContracts(db, receiver, load.id, { ...cutoff, ...actionSelection });
+      assert.deepEqual(historicalActions.contracts[0].contractActions, Object.fromEntries(['confirm', 'reject', 'cancel'].map(action =>
+        [action, blocked('FREIGHT_CONTRACT_HISTORICAL_READ_ONLY')])));
       const afterCutoff = await listFreightContracts(db, receiver, load.id, { ...cutoff, asOf: '2099-01-02', status: 'CANCELLED' });
       assert.equal(afterCutoff.contracts[0].history.at(-1).action, 'cancel');
       assert.equal(afterCutoff.activeContract, false);

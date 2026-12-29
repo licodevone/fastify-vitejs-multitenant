@@ -2563,6 +2563,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       timingStatus: 'OVER_PLAN' }, ...routeOverrun,
   });
   const stepActions = `${executionUrl}/steps/1/actions`;
+  const routeActionsReport = await get(`${executionUrl}?stepActions=1`, operator);
+  assert.deepEqual(routeActionsReport.steps.find(step => step.sequence === 1).actions.start, { allowed: true, blocker: null });
+  assert.equal(routeActionsReport.steps.find(step => step.sequence === 1).actions.finish.allowed, false);
+  assert.deepEqual(await get(`${executionUrl}/export?stepActions=1`, operator), {
+    schemaVersion: 1, orderId: production.id, filters: { cursor: null, stepActions: '1' }, ...routeActionsReport,
+  });
   const stepReason = { reason: 'Execução da etapa conferida pelo operador' };
   assert.equal((await post(planner, `${stepActions}/start`, stepReason)).statusCode, 403);
   assert.equal((await post(operator, `${stepActions}/finish`, stepReason)).statusCode, 409);
@@ -9572,6 +9578,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(companyClosingReport.ready, false);
   assert.equal(companyClosingReport.resultClosingReady, false);
   assert.equal(companyClosingReport.ledgerBalanced, true);
+  const companyClosureQuery = '?period=2027-01&closureAction=1';
+  const companyClosureReport = await get(`${companyClosingPath}${companyClosureQuery}`, localAccountingManager);
+  assert.deepEqual(companyClosureReport, { ...companyClosingReport,
+    closureAction: { allowed: false, blocker: 'ACCOUNTING_RESULT_CLOSING_REQUIRED' } });
+  assert.deepEqual(await get(`${companyClosingPath}/export${companyClosureQuery}`, localAccountingManager), { schemaVersion: 1, ...companyClosureReport });
   const reversedClosingBranch = companyClosingReport.branches.find(row => row.resultClosingStatus === 'POSTING_REQUIRED');
   assert.ok(reversedClosingBranch?.ledgerBalanced);
   assert.deepEqual(reversedClosingBranch.blockers, ['RESULT_CLOSING_POSTING_REQUIRED']);
@@ -10948,6 +10959,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(requestedContract.statusCode, 201, requestedContract.payload);
   const contractId = requestedContract.json().contract.id;
   assert.equal(requestedContract.json().contract.totalMinor, '2300');
+  const freightActionsReport = await get(`${contractsPath}?contractActions=1`, deliveryReceiver);
+  assert.deepEqual(freightActionsReport.contracts[0].contractActions.confirm, { allowed: true, blocker: null });
+  assert.deepEqual(await get(`${contractsPath}/export?contractActions=1`, deliveryReceiver), {
+    schemaVersion: 1, loadId: stagedLoad.json().load.id, filters: { contractActions: '1' }, ...freightActionsReport,
+  });
   const confirmedContract = await post(deliveryReceiver, contractsPath + '/' + contractId + '/actions/confirm', {
     reason: 'Valor e transportadora conferidos',
   });
@@ -11763,6 +11779,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(checkedTransfer.movementCheck.status, 'MATCHED');
   assert.ok(checkedTransfer.movementCheck.entries.length >= 2);
   assert.ok(checkedTransfer.movementCheck.entries.every(row => row.deltaDifference === '0'));
+  const transferable = await get(`${transferDossierPath}?workflowActions=1`, receivingWarehouse);
+  assert.deepEqual(transferable.workflowActions.receive, { allowed: true, blocker: null });
+  assert.equal(transferable.workflowActions.dispatch.blocker, 'STOCK_TRANSFER_WRONG_BRANCH');
+  assert.deepEqual(transferable.transfer, transferDossier.json().transfer);
   const transferFilters = { status: 'IN_TRANSIT', sku: 'CAIXA', reference: 'mt-001' };
   const transferQuery = new URLSearchParams(transferFilters);
   const filteredTransfers = await get(`${transferPath}?${transferQuery}`, receivingWarehouse);

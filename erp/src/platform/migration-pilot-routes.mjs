@@ -715,11 +715,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="fila-etapas-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/production/orders/:id/route-execution', async request => getRouteExecution(
-    pool, requireActor(request), request.params.id, { cursor: request.query.cursor },
-  ));
+  app.get('/api/production/orders/:id/route-execution', async (request, reply) => {
+    const report = await getRouteExecution(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.stepActions === '1') reply.header('Cache-Control', 'private, no-store');
+    return report;
+  });
   app.get('/api/production/orders/:id/route-execution/export', async (request, reply) => {
-    const report = await exportRouteExecution(pool, requireActor(request), request.params.id, { cursor: request.query.cursor });
+    const report = await exportRouteExecution(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="historico-execucao-roteiro.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -858,9 +860,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-estimativas-frete.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/transport/loads/:id/freight-contracts', async request => listFreightContracts(
-    pool, requireActor(request), request.params.id, request.query,
-  ));
+  app.get('/api/transport/loads/:id/freight-contracts', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    if (request.query.contractActions !== '1') return listFreightContracts(pool, actor, id, request.query);
+    const report = await transaction(pool, client => listFreightContracts(client, actor, id, request.query), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/transport/loads/:id/freight-contracts/export', async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool, client => exportFreightContracts(client, actor, request.params.id, request.query),

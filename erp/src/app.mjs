@@ -13,7 +13,7 @@ import { createPurchasePaymentRule, diagnosePurchasePaymentRules, listPurchasePa
 import { auditResultClosingPosting, compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { compareCompanyPeriodClosing, exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
-  inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
+  inspectCompanyResultClosing, requirePeriodClosingChecks } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -2028,15 +2028,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
         if (action === 'close') {
           // The period row remains locked until the check and the closing commit together.
           const { rows: branches } = await client.query('SELECT id FROM erp_branch WHERE company_id = $1 ORDER BY id', [actor.companyId]);
+          let ledgerBalanced = true;
           for (const branch of branches) {
             const reconciliation = await reconcileLedger(client, { ...actor, branchId: branch.id }, { period });
             if (!reconciliation.balanced) {
-              fail(409, 'O período tem divergências entre os documentos e o razão da empresa.', 'ACCOUNTING_RECONCILIATION_REQUIRED');
+              ledgerBalanced = false;
+              break;
             }
           }
-          if (!readiness.ready) {
-            fail(409, 'Há filiais com encerramento de resultado pendente nesta competência.', 'ACCOUNTING_RESULT_CLOSING_REQUIRED');
-          }
+          requirePeriodClosingChecks({ ledgerBalanced, resultClosingReady: readiness.ready });
         }
         return result;
       });

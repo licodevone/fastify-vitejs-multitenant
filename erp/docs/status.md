@@ -473,6 +473,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Operação técnica. A fila e o dossiê de alertas explicam os bloqueios para reconhecer ou encerrar conforme o perfil autenticado.
 - Localização. O histórico e o dossiê regulatório entregam as ações permitidas e os bloqueios de perfil, etapa e segregação de autoria.
 
+- Produção. O roteiro congelado indica se o operador pode iniciar, concluir ou apontar tempo em cada etapa.
+- Transporte. As contratações de frete detalham os bloqueios de confirmação, rejeição e cancelamento.
+- Contabilidade. A prontidão empresarial mostra o primeiro impedimento de fechamento da competência, com revalidação no comando.
+- Estoque. O dossiê de transferência informa a disponibilidade das etapas conforme perfil, filial, situação e segregação de autoria.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

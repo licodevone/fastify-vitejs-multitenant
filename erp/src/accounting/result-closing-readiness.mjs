@@ -56,6 +56,22 @@ export async function exportCompanyResultClosingReadiness(db, actor, { period } 
 const closingBlockers = ['LEDGER_RECONCILIATION_REQUIRED', 'RESULT_CLOSING_POSTING_REQUIRED', 'RESULT_CLOSING_RESIDUAL_BALANCES'];
 const closingProposalStages = ['NO_PROPOSAL', 'PENDING', 'REJECTED', 'AWAITING_POSTING', 'POSTED', 'REVERSED'];
 
+function periodClosingBlocker({ periodStatus, ledgerBalanced, resultClosingReady }) {
+  if (periodStatus === 'CLOSED') return 'ACCOUNTING_PERIOD_UNCHANGED';
+  if (!ledgerBalanced) return 'ACCOUNTING_RECONCILIATION_REQUIRED';
+  return resultClosingReady ? null : 'ACCOUNTING_RESULT_CLOSING_REQUIRED';
+}
+
+export function requirePeriodClosingChecks({ ledgerBalanced, resultClosingReady }) {
+  const blocker = periodClosingBlocker({ ledgerBalanced, resultClosingReady });
+  if (blocker === 'ACCOUNTING_RECONCILIATION_REQUIRED') {
+    fail(409, 'O período tem divergências entre os documentos e o razão da empresa.', blocker);
+  }
+  if (blocker === 'ACCOUNTING_RESULT_CLOSING_REQUIRED') {
+    fail(409, 'Há filiais com encerramento de resultado pendente nesta competência.', blocker);
+  }
+}
+
 function closingBranchId(value) {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 120) {
@@ -71,7 +87,7 @@ function requireClosingBranch(branches, branchId) {
 }
 
 export async function inspectCompanyPeriodClosing(db, actor, {
-  period, branchId, branchStatus, blocker, proposalStage, proposalCoverage, resultCoverage, ledgerModuleCoverage,
+  period, branchId, branchStatus, blocker, proposalStage, proposalCoverage, resultCoverage, ledgerModuleCoverage, closureAction,
 } = {}) {
   requireCompanyClosingPeriod(actor, period);
   const selectedBranch = closingBranchId(branchId);
@@ -92,6 +108,9 @@ export async function inspectCompanyPeriodClosing(db, actor, {
   }
   if (ledgerModuleCoverage !== undefined && ledgerModuleCoverage !== '1') {
     fail(400, 'Use ledgerModuleCoverage=1 para consultar as divergências por módulo.', 'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE');
+  }
+  if (closureAction !== undefined && closureAction !== '1') {
+    fail(400, 'Use closureAction=1 para consultar a opção de fechar a competência.', 'INVALID_ACCOUNTING_CLOSURE_ACTION');
   }
   const { rows: [policy] } = await db.query(`
     SELECT coalesce(period.status, 'UNREGISTERED') AS "periodStatus"
@@ -164,8 +183,10 @@ export async function inspectCompanyPeriodClosing(db, actor, {
 
   const ledgerBalanced = branches.every(branch => branch.ledgerBalanced);
   const { periodStatus } = policy;
-  const report = { period, periodStatus, ready: periodStatus !== 'CLOSED' && resultClosing.ready && ledgerBalanced,
-    resultClosingReady: resultClosing.ready, ledgerBalanced, branches };
+  const blockerForClosure = periodClosingBlocker({ periodStatus, ledgerBalanced, resultClosingReady: resultClosing.ready });
+  const report = { period, periodStatus, ready: blockerForClosure === null,
+    resultClosingReady: resultClosing.ready, ledgerBalanced, branches,
+    ...(closureAction === '1' ? { closureAction: { allowed: blockerForClosure === null, blocker: blockerForClosure } } : {}) };
   let proposalSummary;
   if (includeProposals) {
     const byStage = Object.fromEntries(closingProposalStages.map(stage => [stage, 0]));

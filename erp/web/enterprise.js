@@ -509,6 +509,10 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
   const canRequest = dispatcher && load.status === "RELEASED";
   const reason = { name: "reason", label: "Justificativa" };
   const labels = { PENDING: "Em análise", CONFIRMED: "Confirmada", REJECTED: "Rejeitada", CANCELLED: "Cancelada" };
+  const blockers = { FREIGHT_CONTRACT_SEGREGATION: "A decisão exige outra pessoa.",
+    FREIGHT_CONTRACT_LOAD_NOT_RELEASED: "A carga precisa estar liberada.",
+    FREIGHT_CONTRACT_SHIPMENTS_NOT_READY: "Todas as expedições precisam estar aguardando despacho.",
+    FREIGHT_CONTRACT_CARRIER_UNAVAILABLE: "A transportadora precisa estar ativa." };
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar contratações", "secondary");
   submit.type = "submit";
@@ -519,7 +523,7 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
   details.append(element("summary", "Contratação de frete"), form, result);
 
   function selected() {
-    const params = new URLSearchParams({ limit: "25" });
+    const params = new URLSearchParams({ limit: "25", contractActions: "1" });
     for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
     return params;
   }
@@ -539,10 +543,11 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
           actions[event.action] ?? event.action, activityDate(event.occurredAt), event.reason,
         ])));
         controls.append(history);
-        const offered = contract.status === "PENDING" ? (dispatcher ? ["cancel"] : ["confirm", "reject", "cancel"])
-          : contract.status === "CONFIRMED" && !dispatcher ? ["cancel"] : [];
-        for (const action of asOf ? [] : offered) controls.append(button(actions[action],
-          () => openOperationalForm(`${actions[action]} contratação de frete`, `${path}/${encodeURIComponent(contract.id)}/actions/${action}`, [reason])));
+        for (const [action, { allowed, blocker }] of Object.entries(contract.contractActions)) {
+          if (allowed) controls.append(button(actions[action],
+            () => openOperationalForm(`${actions[action]} contratação de frete`, `${path}/${encodeURIComponent(contract.id)}/actions/${action}`, [reason])));
+          else if (blockers[blocker]) controls.append(element("p", `${actions[action]} · ${blockers[blocker]}`));
+        }
         return [contract.reference, labels[contract.status], accountingMoney(contract.totalMinor, contract.currency), controls];
       });
       result.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []),

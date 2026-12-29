@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { changePeriod, postJournalDelta } from './index.mjs';
-import { compareCompanyPeriodClosing, exportCompanyPeriodClosing, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing }
+import { compareCompanyPeriodClosing, exportCompanyPeriodClosing, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
+  requirePeriodClosingChecks }
   from './result-closing-readiness.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -30,6 +31,13 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'INVALID_ACCOUNTING_CLOSING_RESULT_COVERAGE' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, ledgerModuleCoverage: '0' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, closureAction: '0' }),
+    { code: 'INVALID_ACCOUNTING_CLOSURE_ACTION' });
+  assert.throws(() => requirePeriodClosingChecks({ ledgerBalanced: false, resultClosingReady: false }),
+    { code: 'ACCOUNTING_RECONCILIATION_REQUIRED' });
+  assert.throws(() => requirePeriodClosingChecks({ ledgerBalanced: true, resultClosingReady: false }),
+    { code: 'ACCOUNTING_RESULT_CLOSING_REQUIRED' });
+  assert.doesNotThrow(() => requirePeriodClosingChecks({ ledgerBalanced: true, resultClosingReady: true }));
   await assert.rejects(compareCompanyPeriodClosing(null, manager, { from: period, to: period }),
     { code: 'INVALID_ACCOUNTING_CLOSING_COMPARISON_RANGE' });
   await assert.rejects(compareCompanyPeriodClosing(null, { ...manager, role: 'controller' }, { from: '2035-01', to: period }),
@@ -57,6 +65,8 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.ok(initial.branches.every(branch => branch.resultClosingStatus === 'NOT_PARTICIPATING'));
   assert.ok(initial.branches.every(branch => !branch.blockers.length && !branch.ledgerDifferences.length
     && !branch.ledgerDifferencesTruncated));
+  assert.deepEqual(await exportCompanyPeriodClosing(db, manager, { period, closureAction: '1' }),
+    { schemaVersion: 1, ...initial, closureAction: { allowed: true, blocker: null } });
 
   const journal = [{
     id: 'J-COMPANY-CHECK', currency: 'BRL', sourceType: 'receipt', sourceId: 'R-COMPANY-CHECK',
@@ -105,6 +115,11 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   const clearBranchSelection = { branchId: 'horizonte-sp', branchStatus: 'CLEAR' };
   assert.deepEqual(await triage(clearBranchSelection), { ...withBlocked, branches: [pending.branches[1]],
     filteredCount: 1, filters: clearBranchSelection });
+  const withClosureAction = await triage({ ...clearBranchSelection, closureAction: '1' });
+  assert.deepEqual(withClosureAction.closureAction, { allowed: false, blocker: 'ACCOUNTING_RECONCILIATION_REQUIRED' });
+  assert.deepEqual(withClosureAction.branches, [pending.branches[1]]);
+  assert.deepEqual(await exportCompanyPeriodClosing(db, manager, { period, ...clearBranchSelection, closureAction: '1' }),
+    { schemaVersion: 1, ...withClosureAction });
   await assert.rejects(triage({ branchId: 'vertice-pr' }), { code: 'ACCOUNTING_BRANCH_NOT_FOUND' });
   const stageSelection = { blocker, proposalStage: 'NO_PROPOSAL' };
   const noProposal = await triage(stageSelection);
@@ -189,6 +204,8 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(closed.periodStatus, 'CLOSED');
   assert.equal(closed.ready, false);
   assert.equal(closed.ledgerBalanced, true);
+  assert.deepEqual((await triage({ closureAction: '1' })).closureAction,
+    { allowed: false, blocker: 'ACCOUNTING_PERIOD_UNCHANGED' });
 
   const manyEntries = Array.from({ length: 101 }, (_, index) => ({
     ...journal[0], id: `J-MISSING-${String(index).padStart(3, '0')}`,
