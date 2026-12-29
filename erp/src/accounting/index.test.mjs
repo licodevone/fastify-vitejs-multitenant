@@ -963,6 +963,23 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(second.entries.map(({ sourceEntryId, effect, debitMinor, creditMinor, netMinor }) =>
       [sourceEntryId, effect, debitMinor, creditMinor, netMinor]),
     [['out', 'OUTFLOW', '0', '5', '-5'], ['transfer', 'ZERO_NET', '20', '20', '0']]);
+    const daySelection = { ...filters, occurredFrom: '2026-10-02', occurredTo: '2026-10-02', limit: 1 };
+    const dayPage = await listCashMovementEntries(pool, actor, daySelection);
+    assert.deepEqual(dayPage.entries, [first.entries[1]]);
+    assert.equal(dayPage.total, '3');
+    assert.equal(dayPage.occurredFrom, daySelection.occurredFrom);
+    assert.equal(dayPage.occurredTo, daySelection.occurredTo);
+    assert.deepEqual(dayPage.currencyTotals, [{ currency: 'JPY', count: '3', debitMinor: '31', creditMinor: '25', netMinor: '6' }]);
+    const nextDayPage = await listCashMovementEntries(pool, actor, { ...daySelection, cursor: dayPage.nextCursor });
+    assert.deepEqual(nextDayPage.entries, [second.entries[0]]);
+    assert.deepEqual(nextDayPage.currencyTotals, dayPage.currencyTotals);
+    assert.deepEqual((await listCashMovementEntries(pool, actor, { ...daySelection, asOf })).entries, []);
+    const dayBefore = await listCashMovementEntries(pool, actor, { ...filters, occurredTo: asOf });
+    assert.deepEqual(dayBefore.entries, beforeCashEntries.entries);
+    const dayAfter = await listCashMovementEntries(pool, actor, { ...filters, occurredFrom: daySelection.occurredFrom });
+    assert.deepEqual(dayAfter.entries, [first.entries[1], ...second.entries]);
+    await assert.rejects(listCashMovementEntries(null, actor, { ...daySelection, occurredTo: '2026-10-01' }),
+      { code: 'INVALID_CASH_MOVEMENT_OCCURRENCE_RANGE' });
     const amountFilters = { ...filters, minAbsoluteNetMinor: '5', maxAbsoluteNetMinor: '7', limit: '1' };
     const amountFirst = await listCashMovementEntries(pool, actor, amountFilters);
     const amountNext = await listCashMovementEntries(pool, actor, { ...amountFilters, cursor: amountFirst.nextCursor });

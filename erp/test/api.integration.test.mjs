@@ -4022,6 +4022,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${postingDraftQueuePath}/export?${postingQueueQuery}`, controller), {
     schemaVersion: 1, filters: postingQueueFilters, ...filteredPostingQueue,
   });
+  const frozenPostingBasis = postingQueueDraft.snapshot.row.basis;
+  const frozenPostingFilters = { currency: frozenPostingBasis.currency, minCostMinor: frozenPostingBasis.costMinor, maxCostMinor: frozenPostingBasis.costMinor };
+  const frozenPostingQuery = new URLSearchParams({ ...postingQueueFilters, ...frozenPostingFilters });
+  const frozenPostingPage = await get(`${postingDraftQueuePath}?${frozenPostingQuery}`, controller);
+  assert.deepEqual(frozenPostingPage.drafts, filteredPostingQueue.drafts);
+  assert.deepEqual(await get(`${postingDraftQueuePath}/export?${frozenPostingQuery}`, controller),
+    { schemaVersion: 1, filters: { ...postingQueueFilters, ...frozenPostingFilters }, ...frozenPostingPage });
   const laterPostingDrafts = await get(`${postingDraftQueuePath}?${postingQueueQuery}&limit=1&cursor=${draftPartPostingId}`, controller);
   assert.deepEqual(laterPostingDrafts, { drafts: [], filteredCount: '1', nextCursor: null, truncated: false });
   const { selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness } =
@@ -7352,6 +7359,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryQuery}`, regulatoryAnalyst), {
     schemaVersion: 1, filters: regulatoryFilters, ...regulatoryScoped, truncated: false,
   });
+  const regulatoryTitleFilters = { ...regulatoryFilters, title: regulatoryRecorded.title.toUpperCase() };
+  const regulatoryTitleQuery = new URLSearchParams(regulatoryTitleFilters);
+  assert.deepEqual(await get(`${regulatoryUrl}?${regulatoryTitleQuery}`, regulatoryAnalyst), regulatoryScoped);
+  assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryTitleQuery}`, regulatoryAnalyst), {
+    schemaVersion: 1, filters: regulatoryTitleFilters, ...regulatoryScoped, truncated: false,
+  });
   const regulatoryEvidenceQuery = '?evidenceReference=sim-01&limit=1';
   const regulatoryEvidence = await get(`${regulatoryUrl}${regulatoryEvidenceQuery}`, regulatoryAnalyst);
   assert.deepEqual(regulatoryEvidence.changes.map(change => change.id), [regulatoryRecorded.id]);
@@ -8247,6 +8260,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${rehearsalExportPath}${rehearsalFilterQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, ...filteredRehearsalRegistry,
   });
+  const rehearsalCreatedDay = filteredRehearsalRegistry.rehearsals[0].createdAt.slice(0, 10);
+  const rehearsalCreatedQuery = `${rehearsalFilterQuery}&createdFrom=${rehearsalCreatedDay}&createdTo=${rehearsalCreatedDay}`;
+  const rehearsalCreatedRegistry = await get(`${rehearsalPath}${rehearsalCreatedQuery}`, rolloutPlanner);
+  assert.deepEqual(rehearsalCreatedRegistry.rehearsals, filteredRehearsalRegistry.rehearsals);
+  assert.equal(rehearsalCreatedRegistry.filters.createdFrom, rehearsalCreatedDay);
+  assert.deepEqual(await get(`${rehearsalExportPath}${rehearsalCreatedQuery}`, rolloutPlanner),
+    { schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalCreatedRegistry });
   const rehearsalDiagnosisQuery = `${rehearsalFilterQuery}&diagnosis=1`;
   const rehearsalDiagnosis = await get(`${rehearsalPath}${rehearsalDiagnosisQuery}`, rolloutPlanner);
   assert.deepEqual(rehearsalDiagnosis.rehearsals[0].diagnosis, { failureCause: null, countDelta: '0', minutesDelta: -3 });
@@ -9513,6 +9533,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashEntriesDownload.statusCode, 200, cashEntriesDownload.payload);
   assert.equal(cashEntriesDownload.headers['content-disposition'], 'attachment; filename="partidas-caixa.json"');
   assert.deepEqual(cashEntriesDownload.json(), cashEntries);
+  const cashOccurrenceDay = cashEntries.entries[0].occurredAt.slice(0, 10);
+  const cashOccurrencePath = `${cashEntriesPath}&occurredFrom=${cashOccurrenceDay}&occurredTo=${cashOccurrenceDay}`;
+  const cashOccurrencePage = await get(cashOccurrencePath, controller);
+  assert.deepEqual(cashOccurrencePage.entries, cashEntries.entries.filter(entry => entry.occurredAt.startsWith(cashOccurrenceDay)));
+  assert.equal(cashOccurrencePage.total, String(cashOccurrencePage.entries.length));
+  assert.deepEqual(await get(`${cashOccurrencePath}&download=1`, controller), cashOccurrencePage);
   const cashAccountPath = `${cashEntriesPath}&accountBreakdown=1`;
   const cashAccountEntries = await get(cashAccountPath, controller);
   assert.equal(cashAccountEntries.accountBreakdown, '1');

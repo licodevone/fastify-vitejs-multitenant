@@ -523,6 +523,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Operação técnica. A fila de alertas pode ser consultada por faixa inclusiva de horas completas na etapa atual.
 - Tesouraria. A busca de documentos para conciliação filtra pela faixa de distância em dias entre o documento e a linha de extrato. O recorte vale também para linhas concorrentes.
 
+- Contabilidade. A conferência de partidas de caixa filtra por intervalo de datas de registro em UTC, com totais do recorte por moeda.
+- Implantação. A fila de ensaios de corte e retorno filtra pela data de registro em UTC, inclusive com corte histórico.
+- Manutenção. A fila de propostas contábeis de peças filtra pela moeda e pelo custo congelado.
+- Regulatório. O registro de mudanças aceita busca literal por título antes da contagem, do resumo e da paginação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

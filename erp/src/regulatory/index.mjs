@@ -109,8 +109,14 @@ function validateEffectiveWindow(effectiveFrom, effectiveTo) {
   }
 }
 
+function titleFilter(title) {
+  const search = title === undefined ? undefined : text(title, 'o trecho do título', 160);
+  if (search?.includes('\0')) fail(400, 'Informe um trecho de título válido.', 'INVALID_REGULATORY_INPUT');
+  return search;
+}
+
 async function readRegulatoryRegistry(db, actor, {
-  status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, decidedFrom, decidedTo, reviewOutcome, limit, cursor, summary,
+  status, jurisdiction, title, effectiveFrom, effectiveTo, evidenceReference, decidedFrom, decidedTo, reviewOutcome, limit, cursor, summary,
 } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
@@ -123,6 +129,7 @@ async function readRegulatoryRegistry(db, actor, {
     fail(400, 'Selecione um resultado válido para o último parecer regulatório.', 'INVALID_REGULATORY_REVIEW_OUTCOME');
   }
   const code = jurisdiction === undefined ? undefined : normalizeJurisdiction(jurisdiction);
+  const search = titleFilter(title);
   validateEffectiveWindow(effectiveFrom, effectiveTo);
   if ((decidedFrom !== undefined && !isBusinessDate(decidedFrom)) || (decidedTo !== undefined && !isBusinessDate(decidedTo))
       || (decidedFrom && decidedTo && decidedFrom > decidedTo)) {
@@ -159,6 +166,7 @@ async function readRegulatoryRegistry(db, actor, {
         AND ($12::date IS NULL OR decision.occurred_at >= ($12::date::timestamp AT TIME ZONE 'UTC'))
         AND ($13::date IS NULL OR decision.occurred_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($16::text IS NULL OR coalesce(decision.action, 'NONE') = $16)
+        AND ($17::text IS NULL OR strpos(lower(c.title), lower($17)) > 0)
     ), page AS (
       SELECT * FROM filtered WHERE ($9::timestamptz IS NULL OR (updated_at, id) < ($9, $10::uuid))
       ORDER BY updated_at DESC, id DESC LIMIT $4
@@ -178,14 +186,14 @@ async function readRegulatoryRegistry(db, actor, {
     FROM totals LEFT JOIN page c ON true ORDER BY c.updated_at DESC, c.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, pageSize + 1, code ?? null, effectiveFrom ?? null, effectiveTo ?? null,
       evidence ?? null, cursorTime ?? null, cursorId ?? null, showPage, decidedFrom ?? null, decidedTo ?? null, summary === '1',
-      reviewOutcome !== undefined, reviewOutcomes.get(reviewOutcome) ?? null,
+      reviewOutcome !== undefined, reviewOutcomes.get(reviewOutcome) ?? null, search ?? null,
     ],
   );
   const page = rows[0].id ? rows.slice(0, pageSize) : [];
   const truncated = rows.length > pageSize;
   const last = page.at(-1);
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo, evidenceReference: evidence, decidedFrom, decidedTo,
+    ...Object.fromEntries(Object.entries({ jurisdiction: code, title: search, effectiveFrom, effectiveTo, evidenceReference: evidence, decidedFrom, decidedTo,
       reviewOutcome, limit: limit === undefined ? undefined : pageSize, cursor, summary }).filter(([, value]) => value !== undefined)) };
   const changes = page.map(row => ({
     ...serialize(row),
@@ -231,8 +239,7 @@ async function readRegulatoryDeadlines(db, actor, {
     fail(400, 'Informe um horizonte de 1 a 180 dias.', 'INVALID_REGULATORY_DEADLINE_HORIZON');
   }
   const jurisdictionCode = jurisdiction === undefined ? null : normalizeJurisdiction(jurisdiction);
-  const search = title === undefined ? undefined : text(title, 'o trecho do título', 160);
-  if (search?.includes('\0')) fail(400, 'Informe um trecho de título válido.', 'INVALID_REGULATORY_INPUT');
+  const search = titleFilter(title);
   validateEffectiveWindow(effectiveFrom, effectiveTo);
   if (status !== undefined && (!statuses.has(status) || status === 'ACTIVATION_RECORDED')) {
     fail(400, 'Informe uma etapa válida para uma mudança em aberto.', 'INVALID_REGULATORY_STATUS');

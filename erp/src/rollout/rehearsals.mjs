@@ -98,10 +98,15 @@ async function getRehearsal(client, cutoverId, id) {
 }
 
 export async function listCutoverRehearsals(db, actor, waveId, {
-  status, outcome, reference, failureCause, diagnosis, reviewActions, asOf, limit, cursor,
+  status, outcome, reference, failureCause, diagnosis, reviewActions, asOf, createdFrom, createdTo, limit, cursor,
 } = {}) {
   const params = scope(actor, waveId);
   validateRehearsalCutoff(asOf);
+  if ((createdFrom !== undefined && !isBusinessDate(createdFrom))
+      || (createdTo !== undefined && !isBusinessDate(createdTo))
+      || (createdFrom && createdTo && createdFrom > createdTo)) {
+    fail(400, 'Informe um intervalo válido para a data de registro do ensaio em UTC.', 'INVALID_ROLLOUT_REHEARSAL_CREATED_RANGE');
+  }
   if (reviewActions !== undefined && reviewActions !== '1') {
     fail(400, 'Use reviewActions=1 para detalhar as opções de revisão dos ensaios.', 'INVALID_ROLLOUT_REHEARSAL_REVIEW_ACTIONS');
   }
@@ -140,6 +145,8 @@ export async function listCutoverRehearsals(db, actor, waveId, {
           AND evidence.elapsed_minutes <= evidence.target_minutes) = $6)
         AND ($7::text IS NULL OR lower(evidence.reference) = lower($7))
         AND ($10::text IS NULL OR (${recoveryCause}) = $10)
+        AND ($12::date IS NULL OR evidence.created_at >= ($12::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($13::date IS NULL OR evidence.created_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), page AS (
       SELECT * FROM filtered WHERE $8::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
       ORDER BY "createdAt" DESC, id DESC LIMIT $4
@@ -147,7 +154,7 @@ export async function listCutoverRehearsals(db, actor, waveId, {
       CASE WHEN $9::boolean THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount"
     FROM scoped LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
     ...params, size + 1, status ?? null, outcome === undefined ? null : outcome === 'WITHIN_TARGET', exactReference ?? null,
-    after ?? null, paged, failureCause ?? null, asOf ?? null,
+    after ?? null, paged, failureCause ?? null, asOf ?? null, createdFrom ?? null, createdTo ?? null,
   ]);
   if (!rows.length) waveNotFound();
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio desta onda.', 'INVALID_ROLLOUT_REHEARSAL_PAGE');
@@ -165,7 +172,8 @@ export async function listCutoverRehearsals(db, actor, waveId, {
     return report;
   }) : [];
   const truncated = rows.length > size;
-  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, failureCause, diagnosis, reviewActions, asOf, cursor: after,
+  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, failureCause, diagnosis, reviewActions, asOf,
+    createdFrom, createdTo, cursor: after,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     rehearsals, truncated, ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? rehearsals.at(-1).id : null } : {}) };

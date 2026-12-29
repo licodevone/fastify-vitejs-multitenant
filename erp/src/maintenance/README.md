@@ -166,6 +166,8 @@ A fila e a exportação aceitam `limit` de 1 a 100. Use o valor de `nextCursor` 
 
 `valuationStatus=UNDECLARED|PENDING|APPROVED|REJECTED` restringe o recorte pela situação da declaração de valoração mais recente da proposta. `ALL` inclui a situação por linha sem aplicar esse filtro. O painel e o JSON combinam essa seleção com a situação da proposta e os demais filtros, antes do total e da paginação.
 
+Use `currency` para selecionar a moeda da base de custo congelada e `minCostMinor` ou `maxCostMinor` para definir uma faixa inclusiva de custo dessa proposta. Informe valores inteiros em texto, em unidades monetárias mínimas. A fila e o JSON aplicam o mesmo recorte antes do total e da paginação, inclusive com data de corte.
+
 `asOf=AAAA-MM-DD` consulta as propostas registradas até o fim do dia informado em UTC. A fila reconstitui a situação da proposta e da última declaração registrada até o corte. Pareceres posteriores aparecem como pendentes no recorte, com autoria, motivo e horário da revisão omitidos. Os totais e o cursor usam o registro histórico, e a exportação inclui a data de corte. O painel histórico é somente leitura.
 
 Os filtros `orderId` (UUID completo da ordem), `sku` (código completo da peça) e `period` (competência da data contábil congelada, em `AAAA-MM`) podem ser combinados com a situação. Tanto a consulta quanto o download aplicam os filtros antes do limite de 100 propostas.

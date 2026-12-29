@@ -4446,7 +4446,9 @@ function renderCashMovementEntries(params, origins) {
   }), field("effect", "Efeito sobre as contas selecionadas", {
     choices: [["", "Todos"], ...Object.entries(effects)], optional: true,
   }), field("minAbsoluteNetMinor", "Efeito líquido absoluto mínimo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
-  field("maxAbsoluteNetMinor", "Efeito líquido absoluto máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }), submit);
+  field("maxAbsoluteNetMinor", "Efeito líquido absoluto máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
+  field("occurredFrom", "Registro a partir de (UTC)", { optional: true, type: "date" }),
+  field("occurredTo", "Registro até (UTC)", { optional: true, type: "date" }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   async function load(query) {

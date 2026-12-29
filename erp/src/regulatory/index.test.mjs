@@ -479,4 +479,21 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     await assert.rejects(compareRegulatoryReviewCycles(db, other, registered.id, { includeTiming: '1' }), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
     await assert.rejects(compareRegulatoryReviewCycles(db, reviewer, registered.id, { includeTiming: '0' }), { code: 'INVALID_REGULATORY_REVIEW_TIMING' });
   });
+
+  await t.test('busca título literal antes do resumo e do cursor', async () => {
+    const first = await create(analyst, { ...entry, title: 'Indicador 5% de teste' });
+    const second = await create(analyst, { ...entry, title: 'Outro indicador 5% interno' });
+    await create(analyst, { ...entry, title: 'Indicador 50 de teste' });
+    const selection = { title: '  INDICADOR 5%  ', limit: 1, summary: '1' };
+    const page = await listRegulatoryChangeRegistry(db, reviewer, selection);
+    const next = await listRegulatoryChangeRegistry(db, reviewer, { ...selection, cursor: page.nextCursor });
+    assert.equal(page.filteredCount, '2');
+    assert.deepEqual(page.summary, { total: '2', groups: [{ jurisdiction: 'BR-SP', status: 'DRAFT', total: '2' }] });
+    assert.deepEqual(next.summary, page.summary);
+    assert.deepEqual([...page.changes, ...next.changes].map(change => change.id).sort(), [first.id, second.id].sort());
+    assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, selection),
+      { schemaVersion: 1, filters: { status: null, ...selection, title: 'INDICADOR 5%' }, ...page });
+    assert.equal((await listRegulatoryChangeRegistry(db, other, selection)).filteredCount, '0');
+    await assert.rejects(listRegulatoryChangeRegistry(null, reviewer, { title: '\0' }), { code: 'INVALID_REGULATORY_INPUT' });
+  });
 });

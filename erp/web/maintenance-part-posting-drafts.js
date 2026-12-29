@@ -300,11 +300,15 @@ function renderPanel(order, options) {
       field('orderId', 'UUID da ordem', { optional: true, maxLength: 36 }),
       field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
       field('period', 'Competência contábil', { type: 'month', optional: true }),
+      field('currency', 'Moeda do custo', { optional: true, maxLength: 3 }),
+      field('minCostMinor', 'Custo mínimo em unidades monetárias mínimas', { optional: true, maxLength: 40, inputMode: 'numeric' }),
+      field('maxCostMinor', 'Custo máximo em unidades monetárias mínimas', { optional: true, maxLength: 40, inputMode: 'numeric' }),
       field('asOf', 'Data de corte em UTC', { type: 'date', optional: true }), submit);
     filters.addEventListener('submit', async event => {
       event.preventDefault();
       if (loading) return;
       const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      if (params.has('currency')) params.set('currency', params.get('currency').toUpperCase());
       params.set('limit', '100');
       submit.disabled = true;
       try { await load(params); } finally { submit.disabled = false; }

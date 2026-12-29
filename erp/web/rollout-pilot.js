@@ -1093,6 +1093,8 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
   const submit = element('button', 'Filtrar ensaios', 'secondary');
   submit.type = 'submit';
   form.append(field('reference', 'Referência exata do ensaio', { optional: true, maxLength: 160 }),
+    field('createdFrom', 'Registro a partir de (UTC)', { type: 'date', optional: true }),
+    field('createdTo', 'Registro até (UTC)', { type: 'date', optional: true }),
     field('asOf', 'Situação ao fim de (UTC)', { type: 'date', optional: true }),
     field('status', 'Situação da revisão', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('outcome', 'Resultado da recuperação', { optional: true, choices: [

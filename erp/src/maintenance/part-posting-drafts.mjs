@@ -207,7 +207,7 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId, { dra
 }
 
 async function readMaintenancePartPostingDraftQueue(db, actor, {
-  status = 'PENDING', orderId, sku, period, cursor, limit, valuationStatus, asOf,
+  status = 'PENDING', orderId, sku, period, cursor, limit, valuationStatus, asOf, currency, minCostMinor, maxCostMinor,
 } = {}) {
   const keys = scope(actor, ['controller']);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila de propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
@@ -216,6 +216,17 @@ async function readMaintenancePartPostingDraftQueue(db, actor, {
   }
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte UTC válida no formato AAAA-MM-DD.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CUTOFF');
+  }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe um código de moeda com três letras maiúsculas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURRENCY');
+  }
+  for (const bound of [minCostMinor, maxCostMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || bound.trim() !== bound || !/^(0|[1-9][0-9]{0,39})$/.test(bound))) {
+      fail(400, 'Informe custos inteiros de até 40 dígitos em unidades monetárias mínimas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_COST_RANGE');
+    }
+  }
+  if (minCostMinor !== undefined && maxCostMinor !== undefined && BigInt(minCostMinor) > BigInt(maxCostMinor)) {
+    fail(400, 'O custo mínimo deve ser menor ou igual ao máximo.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_COST_RANGE');
   }
   if ((orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId)))
       || (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !queuePeriod.test(period)))) {
@@ -255,8 +266,15 @@ async function readMaintenancePartPostingDraftQueue(db, actor, {
           AND (scoped.cutoff IS NULL OR created_at < scoped.cutoff)
         ORDER BY created_at DESC, id DESC LIMIT 1
       ) declaration ON TRUE
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN scoped.snapshot #>> '{row,basis,costMinor}' ~ '^(0|[1-9][0-9]{0,39})$'
+          THEN (scoped.snapshot #>> '{row,basis,costMinor}')::numeric END AS cost
+      ) frozen
       WHERE ($3 = 'ALL' OR scoped.status = $3)
         AND ($10::text IS NULL OR $10 = 'ALL' OR coalesce(declaration."valuationStatus", 'UNDECLARED') = $10)
+        AND ($12::text IS NULL OR scoped.snapshot #>> '{row,basis,currency}' = $12)
+        AND ($13::numeric IS NULL OR frozen.cost >= $13)
+        AND ($14::numeric IS NULL OR frozen.cost <= $14)
     ), page AS (
       SELECT ${columns}, "valuationStatus" FROM filtered
       WHERE ($8::uuid IS NULL OR (created_at, id) > (SELECT created_at, id FROM anchor))
@@ -266,7 +284,7 @@ async function readMaintenancePartPostingDraftQueue(db, actor, {
       CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
     FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY page."createdAt", page.id`,
   [...keys, status, size + 1, selectedOrder ?? null, selectedSku ?? null, period === undefined ? null : `${period}-01`, cursor ?? null, paginate,
-    valuationStatus ?? null, asOf ?? null]);
+    valuationStatus ?? null, asOf ?? null, currency ?? null, minCostMinor ?? null, maxCostMinor ?? null]);
   const { cursorFound, filteredCount } = rows[0];
   if (!cursorFound) {
     fail(400, 'Use um cursor da filial, ordem, SKU, competência e data de corte consultados.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR');
@@ -275,6 +293,7 @@ async function readMaintenancePartPostingDraftQueue(db, actor, {
     ({ ...draft, ...(valuationStatus === undefined ? {} : { valuationStatus: declaredStatus }) })) : [];
   const truncated = rows.length > size;
   const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period, valuationStatus, asOf,
+    currency, minCostMinor, maxCostMinor,
     cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, report: { drafts, truncated, ...(paginate ? { filteredCount } : {}),
     ...(truncated || paginate ? { nextCursor: truncated ? drafts.at(-1).id : null } : {}) } };

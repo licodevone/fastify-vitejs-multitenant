@@ -850,6 +850,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
       const nextDay = await listCutoverRehearsals(historyClient, planner, id, { asOf: '2099-05-01', limit: 2 });
       assert.deepEqual(nextDay.rehearsals.map(row => [row.id, row.status]), [[nextDayId, 'PENDING'], [historicalId, 'CONFIRMED']]);
+      const registeredWindow = { createdFrom: '2099-04-30', createdTo: '2099-05-01', limit: 1 };
+      const firstRegistered = await listCutoverRehearsals(historyClient, approver, id, registeredWindow);
+      assert.equal(firstRegistered.filteredCount, 2);
+      assert.deepEqual(firstRegistered.rehearsals.map(row => row.id), [nextDayId]);
+      const nextRegistered = await listCutoverRehearsals(historyClient, approver, id, { ...registeredWindow, cursor: firstRegistered.nextCursor });
+      assert.equal(nextRegistered.filteredCount, 2);
+      assert.deepEqual(nextRegistered.rehearsals.map(row => row.id), [historicalId]);
+      const createdOnCut = { ...historicalSelection, createdFrom: '2099-04-30', createdTo: '2099-04-30' };
+      assert.deepEqual(await exportCutoverRehearsals(historyClient, approver, id, createdOnCut),
+        { schemaVersion: 1, waveId: id, ...historical, filters: createdOnCut });
+      assert.deepEqual((await listCutoverRehearsals(historyClient, planner, id, { asOf: '2099-04-30', createdFrom: '2099-05-01' })).rehearsals, []);
       const historicComparison = await compareCutoverRehearsal(historyClient, planner, id, historicalId, historicalSelection);
       assert.equal(historicComparison.asOf, historicalSelection.asOf);
       assert.deepEqual(historicComparison.current, historical.rehearsals[0]);
@@ -869,6 +880,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     }
     await assert.rejects(listCutoverRehearsals(null, planner, id, { asOf: '2099-04-31' }),
       { code: 'INVALID_ROLLOUT_REHEARSAL_CUTOFF' });
+    await assert.rejects(listCutoverRehearsals(null, planner, id, { createdFrom: '2099-05-01', createdTo: '2099-04-30' }),
+      { code: 'INVALID_ROLLOUT_REHEARSAL_CREATED_RANGE' });
+    await assert.rejects(listCutoverRehearsals(null, planner, id, { createdTo: '2099-04-31' }),
+      { code: 'INVALID_ROLLOUT_REHEARSAL_CREATED_RANGE' });
     await assert.rejects(compareCutoverRehearsal(null, planner, id, historicalId, { asOf: '2099-04-31' }),
       { code: 'INVALID_ROLLOUT_REHEARSAL_CUTOFF' });
     await assert.rejects(listCutoverRehearsals(db, planner, id, { cursor: randomUUID() }), { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });

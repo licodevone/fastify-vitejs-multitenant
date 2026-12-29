@@ -18,6 +18,8 @@ Use `decidedFrom` ou `decidedTo` (`AAAA-MM-DD`) para filtrar pela data UTC do ú
 
 O filtro `evidenceReference` localiza trechos literais de referências registradas em qualquer ciclo, sem distinção entre maiúsculas e minúsculas. Use `limit` de 1 a 100 e avance com `nextCursor` como `cursor`. A página e o JSON mostram `filteredCount` para todo o recorte, com ordenação decrescente por atualização e UUID. Como a página consulta o estado vigente, atualizações concorrentes podem mudar a posição dos registros.
 
+Use `title` para buscar um trecho literal do título vigente, sem distinção de maiúsculas e minúsculas. A busca combina com os demais filtros e afeta a contagem, o resumo e a paginação no painel e no JSON.
+
 O painel usa `summary=1` para exibir a distribuição de mudanças por jurisdição e etapa. Tanto a consulta quanto o JSON retornam `summary.total` e `summary.groups` com contagens em texto decimal, calculadas depois dos filtros e antes da paginação.
 
 Use `reviewOutcome=APPROVED|CHANGES_REQUESTED|NO_DECISION` para filtrar pelo último parecer. O resultado do parecer acompanha a etapa atual em um campo separado. Uma mudança devolvida pode estar novamente em preparação, simulação ou revisão. `reviewOutcome=ALL` inclui o resultado e o horário do último parecer sem recortar a lista. O painel e o JSON aplicam todos os filtros antes dos totais e da paginação.

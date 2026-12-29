@@ -1505,6 +1505,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   submit.type = "submit";
   filters.append(field("status", "Situação da mudança", { optional: true, choices: [["", "Todas"], ...Object.entries(names)] }),
     field("jurisdiction", "Código da jurisdição", { optional: true, maxLength: 40, placeholder: "BR ou BR-SP" }),
+    field("title", "Trecho do título da mudança", { optional: true, maxLength: 160 }),
     field("evidenceReference", "Referência da evidência", { optional: true, maxLength: 400 }),
     field("effectiveFrom", "Vigência a partir de", { optional: true, type: "date" }),
     field("effectiveTo", "Vigência até", { optional: true, type: "date" }),

@@ -906,6 +906,25 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, queueScope), {
       schemaVersion: 1, filters: { ...queueScope, orderId: draft.orderId, sku: draft.sku }, ...scopedQueue,
     });
+    const { currency, costMinor } = approvedDraft.snapshot.row.basis;
+    const costSelection = { status: 'ALL', currency, minCostMinor: costMinor, maxCostMinor: costMinor, limit: 1 };
+    const costPage = await listMaintenancePartPostingDraftQueue(db, controller, costSelection);
+    assert.equal(costPage.filteredCount, '2');
+    assert.equal(costPage.drafts[0].id, rejectedDraft.id);
+    const secondCostSelection = { ...costSelection, cursor: costPage.nextCursor };
+    const secondCostPage = await listMaintenancePartPostingDraftQueue(db, controller, secondCostSelection);
+    assert.equal(secondCostPage.filteredCount, '2');
+    assert.equal(secondCostPage.drafts[0].id, approvedDraft.id);
+    assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, secondCostSelection),
+      { schemaVersion: 1, filters: secondCostSelection, ...secondCostPage });
+    const belowCost = String(BigInt(costMinor) - 1n);
+    assert.equal((await listMaintenancePartPostingDraftQueue(db, controller,
+      { ...costSelection, minCostMinor: undefined, maxCostMinor: belowCost })).filteredCount, '0');
+    assert.equal((await listMaintenancePartPostingDraftQueue(db, controller, { ...costSelection, currency: 'JPY' })).filteredCount, '0');
+    await assert.rejects(listMaintenancePartPostingDraftQueue(db, controller, { ...costSelection, maxCostMinor: belowCost }),
+      { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_COST_RANGE' });
+    await assert.rejects(listMaintenancePartPostingDraftQueue(db, controller, { currency: 'usd' }),
+      { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURRENCY' });
     assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, controller, { ...queueScope, period: '2099-01' })).drafts, []);
     assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, controller, { ...queueScope, sku: 'OUTRO-SKU' })).drafts, []);
     assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' }, queueScope)).drafts, []);
