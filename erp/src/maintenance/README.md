@@ -26,6 +26,8 @@ O painel de histórico, a consulta `GET /api/maintenance/orders/:id` e o respect
 
 Use `status=IN_PROGRESS|COMPLETED|CANCELLED` para selecionar a situação no instante da apuração. `minDurationMinutes` aceita de 0 a 5.256.000 minutos completos e compara com a duração efetiva dentro da janela UTC, incluindo o limite exato. Os filtros do painel e do JSON são combináveis e entram no cálculo dos totais antes da paginação.
 
+Use `summarizeByAsset=1` em `/api/maintenance/downtime` para incluir `assetSummary` na consulta e no download. Cada ativo traz a contagem de ordens e o total de segundos de indisponibilidade em todo o recorte filtrado. Os ativos aparecem em ordem decrescente de duração, com desempate pelo código. O painel mantém a seleção durante a paginação.
+
 O painel permite baixar a página consultada em `GET /api/maintenance/orders/worklist/export`. O JSON com `schemaVersion: 1` aplica as mesmas permissões, filtros, ordenação e limite de página. O arquivo reflete os dados da fila no momento do download e inclui `nextCursor` quando há mais ordens.
 
 `requestedFrom` e `requestedTo` filtram pela data de solicitação em UTC, no formato `AAAA-MM-DD`, com limites inclusivos. Cada limite pode ser usado separadamente. A janela afeta a fila e seus totais antes do cursor e aparece em `filters` no JSON quando informada.

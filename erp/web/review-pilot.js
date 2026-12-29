@@ -56,17 +56,19 @@ export function renderBank(container, context) {
     const historySubmit = element("button", "Consultar eventos", "secondary");
     historySubmit.type = "submit";
     historyForm.append(field("historyAction", "Ação no histórico", { optional: true,
-      choices: [["", "Todas"], ["MATCHED", "Conciliação"], ["UNMATCHED", "Desconciliação"]] }), historySubmit);
+      choices: [["", "Todas"], ["MATCHED", "Conciliação"], ["UNMATCHED", "Desconciliação"]] }),
+    field("historyFrom", "Eventos a partir de (UTC)", { type: "date", optional: true }),
+    field("historyTo", "Eventos até (UTC)", { type: "date", optional: true }), historySubmit);
     const historyPath = `${base}/${encodeURIComponent(entry.id)}`;
     history.append(element("summary", "Histórico da conciliação"), historyForm, evidence);
-    async function loadHistory(action, cursor) {
+    async function loadHistory(filters = [], cursor) {
       if (history.dataset.loading) return;
       history.dataset.loading = "true";
       historySubmit.disabled = true;
       evidence.textContent = "Consultando histórico…";
       const query = new URLSearchParams({ auditLink: "1", auditDocument: "1", historyLimit: "25" });
       if (actor.role === "controller" && matched) query.set("auditLedger", "1");
-      if (action) query.set("historyAction", action);
+      for (const [key, value] of filters) if (value) query.set(key, value);
       if (cursor) query.set("historyCursor", cursor);
       try {
         const { reconciliationHistory: events, historyPage, linkAudit, documentAudit, ledgerAudit } = await api(`${historyPath}?${query}`);
@@ -100,8 +102,8 @@ export function renderBank(container, context) {
         const download = element("a", "Baixar dossiê com esta página em JSON", "secondary");
         download.href = `${historyPath}/export?${query}`;
         evidence.append(element("p", `${historyPage.total} eventos no recorte.`), download);
-        if (cursor) evidence.append(button("Primeira página", () => void loadHistory(action)));
-        if (historyPage.nextCursor) evidence.append(button("Próxima página", () => void loadHistory(action, historyPage.nextCursor)));
+        if (cursor) evidence.append(button("Primeira página", () => void loadHistory(filters)));
+        if (historyPage.nextCursor) evidence.append(button("Próxima página", () => void loadHistory(filters, historyPage.nextCursor)));
         history.dataset.loaded = "true";
       } catch (error) { evidence.textContent = error.message; }
       finally { delete history.dataset.loading; historySubmit.disabled = false; }
@@ -111,7 +113,7 @@ export function renderBank(container, context) {
     });
     historyForm.addEventListener("submit", event => {
       event.preventDefault();
-      void loadHistory(new FormData(historyForm).get("historyAction"));
+      void loadHistory(new FormData(historyForm));
     });
     dossier.append(history, bankEntryDossierLink(element, entry.id, entry.reference));
     if (matched) dossier.append(renderBankProjectedDocuments(entry, context));

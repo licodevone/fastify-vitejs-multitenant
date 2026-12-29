@@ -685,10 +685,21 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(atOriginalCutoff.reconciliation.reviewReason, null);
       assert.equal(atOriginalCutoff.reconciliation.supersededById, null);
       assert.deepEqual(atOriginalCutoff.reconciliation.mismatches, divergent.mismatches);
+      const countAtCutoff = await listInventoryAdjustmentValuationReconciliations(db, reviewer, trace, { asOf: historicalFilters.asOf });
+      assert.equal(countAtCutoff.asOf, historicalFilters.asOf);
+      assert.equal(countAtCutoff.timeZone, atOriginalCutoff.timeZone);
+      assert.equal(countAtCutoff.truncated, false);
+      assert.deepEqual(countAtCutoff.reconciliations.map(row => ({ ...row, createdAt: new Date(row.createdAt) })),
+        [atOriginalCutoff.reconciliation]);
+      await assert.rejects(listInventoryAdjustmentValuationReconciliations(null, reviewer, trace, { asOf: '2025-02-29' }),
+        { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF' });
       await assert.rejects(getInventoryAdjustmentValuationReconciliationDossier(db, reviewer, trace, matching.id, { asOf: historicalFilters.asOf }),
         { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND' });
       const secondDay = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { asOf: '2025-12-02', status: 'PENDING' });
       assert.deepEqual(secondDay.reconciliations.map(row => row.id), [matching.id, divergent.id]);
+      const secondDayCount = await listInventoryAdjustmentValuationReconciliations(db, reviewer, trace, { asOf: '2025-12-02' });
+      assert.deepEqual(secondDayCount.reconciliations.map(row => [row.id, row.status, row.supersededById]),
+        [[matching.id, 'PENDING', null], [divergent.id, 'PENDING', matching.id]]);
       const historicalReviewed = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer,
         { ...historicalFilters, status: 'REJECTED', reviewedFrom: '2025-12-01' });
       assert.equal(historicalReviewed.summary.total, '0');

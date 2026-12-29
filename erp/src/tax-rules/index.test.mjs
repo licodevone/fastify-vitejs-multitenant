@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import Fastify from 'fastify';
 import pg from 'pg';
+import { registerReviewRoutes } from '../platform/review-routes.mjs';
 import { transaction } from '../platform/store.mjs';
 import { compareTaxRuleVersion, createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
 import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications,
@@ -230,13 +232,23 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
       { publications: [], truncated: false });
     assert.deepEqual(await listTaxCatalogPublications(db, { ...publishingReviewer, branchId: 'mg' }, confirmedSelection),
       { publications: [], truncated: false });
+    const historicalChangeId = randomUUID();
+    await db.query(`INSERT INTO erp_regulatory_change
+      (id, company_id, branch_id, title, jurisdiction, effective_date, source_url, impact, status, created_by, created_at)
+      VALUES ($1, 'a', 'sp', 'Ativação de teste', 'BR-SP', '2020-01-01', 'https://example.invalid/reference',
+        'Teste', 'ACTIVATION_RECORDED', 'regulator', '2019-12-31T00:00:00Z')`, [historicalChangeId]);
+    await db.query(`INSERT INTO erp_regulatory_change_event
+      (change_id, action, previous_status, next_status, actor_id, reason, evidence_reference, occurred_at)
+      VALUES ($1, 'approve', 'IN_REVIEW', 'APPROVED', 'regulator', 'Revisão de teste', null, '2019-12-31T23:59:59Z'),
+        ($1, 'record_activation', 'APPROVED', 'ACTIVATION_RECORDED', 'releaser', 'Ativação de teste', 'EVIDÊNCIA', '2020-01-02T00:00:00Z')`,
+    [historicalChangeId]);
     await db.query(`INSERT INTO erp_tax_catalog_publication (id, company_id, branch_id, rule_version_id, reference,
-      evidence_reference, reason, status, created_by, created_at, reviewed_by, reviewed_at, review_reason)
+      evidence_reference, reason, status, created_by, created_at, reviewed_by, reviewed_at, review_reason, regulatory_change_id)
       SELECT gen_random_uuid(), $1, $2, $3, 'PUB-UTC-' || staged.code, 'EVIDÊNCIA', 'Cenário de teste', 'REJECTED', 'maker',
-        '2020-01-01T00:00:00Z', 'checker', staged.reviewed_at, 'Decisão de teste'
+        '2020-01-01T00:00:00Z', 'checker', staged.reviewed_at, 'Decisão de teste', $4
       FROM (VALUES ('ANTES', '2020-01-01T23:59:59.999999Z'::timestamptz), ('INICIO', '2020-01-02T00:00:00Z'),
         ('FIM', '2020-01-02T23:59:59.999999Z'), ('DEPOIS', '2020-01-03T00:00:00Z')) staged(code, reviewed_at)`,
-    [publishingWriter.companyId, publishingWriter.branchId, v1.id]);
+    [publishingWriter.companyId, publishingWriter.branchId, v1.id, historicalChangeId]);
     const reviewedDay = { ruleVersionId: v1.id, reference: 'PUB-UTC-', reviewedFrom: '2020-01-02', reviewedTo: '2020-01-02', limit: 1 };
     const reviewedFirst = await listTaxCatalogPublications(db, publishingReviewer, reviewedDay);
     const reviewedNextSelection = { ...reviewedDay, cursor: reviewedFirst.nextCursor };
@@ -250,6 +262,36 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     });
     assert.deepEqual(unavailableReviews, []);
     assert.deepEqual(await listTaxCatalogPublications(db, publishingReviewer, { ...reviewedDay, asOf: '2020-01-02' }), reviewedFirst);
+    const beforeReview = { asOf: '2020-01-01' };
+    const historicalQueue = await listTaxCatalogPublications(db, publishingReviewer, { ...beforeReview, reference: 'PUB-UTC-INICIO' });
+    const [historicalPublication] = historicalQueue.publications;
+    const historicalDossier = await exportTaxCatalogPublicationDossier(db, publishingReviewer, historicalPublication.id, beforeReview);
+    assert.equal(historicalDossier.asOf, beforeReview.asOf);
+    assert.deepEqual(historicalDossier.publication, historicalPublication);
+    assert.equal(historicalPublication.status, 'PENDING');
+    assert.deepEqual([historicalPublication.reviewedBy, historicalPublication.reviewedAt, historicalPublication.reviewReason], [null, null, null]);
+    assert.equal(historicalDossier.linkedRegulatoryChange.status, 'APPROVED');
+    const app = Fastify();
+    t.after(() => app.close());
+    registerReviewRoutes(app, db, { requireActor: () => publishingReviewer });
+    const report = await app.inject({
+      method: 'GET',
+      url: `/api/tax-rules/publications/${historicalPublication.id}/export?asOf=${beforeReview.asOf}`,
+    });
+    assert.equal(report.statusCode, 200, report.payload);
+    assert.equal(report.headers['cache-control'], 'private, no-store');
+    assert.equal(report.headers['content-disposition'], 'attachment; filename="dossie-publicacao-tributaria-teste.json"');
+    assert.deepEqual(report.json(), JSON.parse(JSON.stringify(historicalDossier)));
+    const afterReview = await exportTaxCatalogPublicationDossier(db, publishingReviewer, historicalPublication.id, { asOf: '2020-01-02' });
+    assert.equal(afterReview.publication.status, 'REJECTED');
+    assert.equal(afterReview.publication.reviewedBy, 'checker');
+    assert.equal(afterReview.linkedRegulatoryChange.status, 'ACTIVATION_RECORDED');
+    await assert.rejects(exportTaxCatalogPublicationDossier(db, publishingReviewer, historicalPublication.id, { asOf: '2019-12-31' }),
+      { code: 'TAX_CATALOG_PUBLICATION_NOT_FOUND' });
+    await assert.rejects(exportTaxCatalogPublicationDossier(db, { ...publishingReviewer, branchId: 'mg' }, historicalPublication.id, beforeReview),
+      { code: 'TAX_CATALOG_PUBLICATION_NOT_FOUND' });
+    await assert.rejects(exportTaxCatalogPublicationDossier(db, publishingReviewer, historicalPublication.id, { asOf: '2020-02-30' }),
+      { code: 'TAX_CATALOG_PUBLICATION_INVALID_CUTOFF' });
     await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { reviewedFrom: '2020-02-30' }),
       { code: 'TAX_CATALOG_PUBLICATION_INVALID_REVIEW_RANGE' });
     await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { reviewedFrom: '2020-01-03', reviewedTo: '2020-01-02' }),

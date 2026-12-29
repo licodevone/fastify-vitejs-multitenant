@@ -1139,8 +1139,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const adjustmentReconciliationPath = '/api/stock/inventory-adjustments/:id/valuation-reconciliations';
-  app.get(adjustmentReconciliationPath, async request =>
-    listInventoryAdjustmentValuationReconciliations(pool, requireActor(request), request.params.id));
+  app.get(adjustmentReconciliationPath, async (request, reply) => {
+    const report = await listInventoryAdjustmentValuationReconciliations(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') {
+      return reply.header('Content-Disposition', 'attachment; filename="conferencias-valoracao-contagem.json"')
+        .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
+    }
+    return report;
+  });
   app.get(`${adjustmentReconciliationPath}/:reconciliationId/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { id, reconciliationId } = request.params;

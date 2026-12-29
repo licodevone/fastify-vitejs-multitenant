@@ -3094,6 +3094,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const filteredDowntime = await get(filteredDowntimePath, technician);
   assert.deepEqual(filteredDowntime, { ...downtime, filters: { ...downtime.filters, status: 'COMPLETED', minDurationMinutes: 60 } });
   assert.deepEqual(await get(`${filteredDowntimePath}&download=1`, technician), { schemaVersion: 1, ...filteredDowntime });
+  const downtimeAssetPath = `${filteredDowntimePath}&summarizeByAsset=1`;
+  const downtimeByAsset = await get(downtimeAssetPath, technician);
+  assert.deepEqual(downtimeByAsset, { ...filteredDowntime, filters: { ...filteredDowntime.filters, summarizeByAsset: '1' }, assetSummary: [] });
+  assert.deepEqual(await get(`${downtimeAssetPath}&download=1`, technician), { schemaVersion: 1, ...downtimeByAsset });
   assert.ok(activeMaintenanceWorklist.workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder && row.priority === 'ACTIVE_DOWNTIME'));
   const maintenanceWorklistExportPath = `${maintenanceUrl}/worklist/export?type=corrective&priority=ACTIVE_DOWNTIME&assetCode=MONT-01`;
   await get(maintenanceWorklistExportPath, requester, 403);
@@ -3838,6 +3842,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(valuationDossierFile.json().comparison.every(row => row.matches));
   const valuationHistoricalDossier = await get(`${valuationDossierPath}?asOf=${valuationReviewDay}`, controller);
   assert.deepEqual(valuationHistoricalDossier, { ...valuationDossierFile.json(), asOf: valuationReviewDay, timeZone: 'America/Sao_Paulo' });
+  const historicalCountPath = `${valuationReconciliationPath}?asOf=${valuationReviewDay}`;
+  const historicalCount = await get(historicalCountPath, controller);
+  assert.equal(historicalCount.timeZone, 'America/Sao_Paulo');
+  assert.deepEqual(historicalCount.reconciliations, (await get(valuationReconciliationPath, controller)).reconciliations);
+  assert.deepEqual(await get(`${historicalCountPath}&download=1`, controller), { schemaVersion: 1, ...historicalCount });
+  assert.deepEqual((await get(`${valuationReconciliationPath}?asOf=2000-01-01`, controller)).reconciliations, []);
   await get(`${valuationDossierPath}?asOf=2000-01-01`, controller, 404);
   assert.equal((await get(`${valuationDossierPath}?asOf=2025-02-29`, controller, 400)).code,
     'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF');
@@ -6354,6 +6364,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(checkedHistory.historyPage, { action: 'UNMATCHED', limit: 1, cursor: null, total: '0', nextCursor: null });
   assert.deepEqual(checkedHistory.reconciliationHistory, []);
   assert.deepEqual(await get(`${bankLinkAuditUrl}/export${bankHistoryActionQuery}`, controller), checkedHistory);
+  const bankEventDay = checkedBankLink.reconciliationHistory[0].occurredAt.slice(0, 10);
+  const bankHistoryDateQuery = `?auditLink=1&historyFrom=${bankEventDay}&historyTo=${bankEventDay}`;
+  const datedBankHistory = await get(`${bankLinkAuditUrl}${bankHistoryDateQuery}`, controller);
+  assert.deepEqual(datedBankHistory.reconciliationHistory, checkedBankLink.reconciliationHistory);
+  assert.equal(datedBankHistory.historyPage.total, '1');
+  assert.deepEqual(await get(`${bankLinkAuditUrl}/export${bankHistoryDateQuery}`, controller), datedBankHistory);
+  assert.equal((await get(`${bankLinkAuditUrl}?historyFrom=2002-02-29`, controller, 400)).code,
+    'INVALID_BANK_STATEMENT_HISTORY_DATES');
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
   const matchedPurchasePayment = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO');
   const purchaseBankQuery = new URLSearchParams({ invoiceId: matchedPurchasePayment.invoiceId });
@@ -7281,6 +7299,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const beforeReviewPublication = await get(`${historicalPublicationPath}&asOf=2002-01-01&status=PENDING`, controller);
   assert.deepEqual(beforeReviewPublication.publications.map(({ id, status, reviewedAt, reviewedBy, reviewReason }) =>
     [id, status, reviewedAt, reviewedBy, reviewReason]), [[publicationBeforeCutoff.id, 'PENDING', null, null, null]]);
+  assert.deepEqual(await get(`${catalogPublicationPath}/${publicationBeforeCutoff.id}/export?asOf=2002-01-01`, controller), {
+    schemaVersion: 1, asOf: '2002-01-01', publication: beforeReviewPublication.publications[0], linkedRegulatoryChange: null,
+  });
+  await get(`${catalogPublicationPath}/${publicationAtCutoff.id}/export?asOf=2002-01-01`, controller, 404);
   assert.deepEqual((await get(`${historicalPublicationPath}&asOf=2002-01-01&status=REJECTED`, controller)).publications, []);
   assert.deepEqual((await get(`${historicalPublicationPath}&asOf=2002-01-01&cursor=${publicationAtCutoff.id}`, controller)).publications, []);
   const reviewedPublicationQuery = 'reference=CAT-CORTE&asOf=2002-01-02&status=REJECTED&limit=1';

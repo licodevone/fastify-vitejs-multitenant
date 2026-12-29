@@ -152,7 +152,7 @@ export async function exportMaintenanceOrders(db, actor, selection) {
 }
 
 export async function listMaintenanceDowntime(db, actor, {
-  from, to, assetCode, observedAt, status, minDurationMinutes, cursor, limit = pageSize,
+  from, to, assetCode, observedAt, status, minDurationMinutes, summarizeByAsset, cursor, limit = pageSize,
 } = {}) {
   requireRole(actor, planner, technician);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to) {
@@ -165,6 +165,9 @@ export async function listMaintenanceDowntime(db, actor, {
   if (status !== undefined && !downtimeStatuses.has(status)) {
     fail(400, 'Selecione uma situação válida para a indisponibilidade.', 'INVALID_MAINTENANCE_DOWNTIME_STATUS');
   }
+  if (summarizeByAsset !== undefined && summarizeByAsset !== '1') {
+    fail(400, 'Use summarizeByAsset=1 para totalizar a indisponibilidade por ativo.', 'INVALID_MAINTENANCE_DOWNTIME_ASSET_SUMMARY');
+  }
   const minimum = typeof minDurationMinutes === 'string' && /^(?:0|[1-9][0-9]{0,6})$/.test(minDurationMinutes)
     && minDurationMinutes === minDurationMinutes.trim() ? Number(minDurationMinutes) : minDurationMinutes;
   if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 5256000)) {
@@ -172,7 +175,8 @@ export async function listMaintenanceDowntime(db, actor, {
   }
   const filters = { from, to, assetCode: assetCode === undefined ? null : code(assetCode),
     cursor: cursor === undefined ? null : orderId(cursor, 400).toLowerCase(), limit: size,
-    ...(status === undefined ? {} : { status }), ...(minimum === undefined ? {} : { minDurationMinutes: minimum }) };
+    ...(status === undefined ? {} : { status }), ...(minimum === undefined ? {} : { minDurationMinutes: minimum }),
+    ...(summarizeByAsset === undefined ? {} : { summarizeByAsset }) };
   const { rows } = await db.query(`WITH bounds AS (
       SELECT $3::date::timestamp AT TIME ZONE 'UTC' AS starts_at,
         ($4::date + 1)::timestamp AT TIME ZONE 'UTC' AS ends_at,
@@ -197,16 +201,22 @@ export async function listMaintenanceDowntime(db, actor, {
       SELECT * FROM filtered WHERE $7::uuid IS NULL OR id > $7 ORDER BY id LIMIT $8
     ), summary AS (
       SELECT count(*)::text AS total, trim_scale(coalesce(sum(seconds), 0))::text AS "totalSeconds" FROM filtered
-    ) SELECT page.*, trim_scale(page.seconds)::text AS "durationSeconds", summary.*, bounds.observed_at AS "observedAt"
+    ), assets AS (
+      SELECT "assetCode", count(*)::text AS "intervalCount", sum(seconds) AS seconds
+      FROM filtered WHERE $11::boolean GROUP BY "assetCode"
+    ) SELECT page.*, trim_scale(page.seconds)::text AS "durationSeconds", summary.*, bounds.observed_at AS "observedAt",
+      CASE WHEN $11::boolean THEN coalesce((SELECT jsonb_agg(jsonb_build_object(
+        'assetCode', "assetCode", 'intervalCount', "intervalCount", 'totalSeconds', trim_scale(seconds)::text)
+        ORDER BY seconds DESC, "assetCode") FROM assets), '[]') END AS "assetSummary"
       FROM summary CROSS JOIN bounds LEFT JOIN page ON true ORDER BY page.id`,
   [actor.companyId, actor.branchId, from, to, scheduledDate(observedAt), filters.assetCode, filters.cursor, size + 1,
-    status ?? null, minimum ?? null]);
+    status ?? null, minimum ?? null, summarizeByAsset === '1']);
   const first = rows[0];
-  const { total, totalSeconds } = first;
+  const { total, totalSeconds, assetSummary } = first;
   const intervals = rows.filter(row => row.id).slice(0, size)
-    .map(({ seconds, total, totalSeconds, observedAt, ...interval }) => interval);
+    .map(({ seconds, total, totalSeconds, observedAt, assetSummary, ...interval }) => interval);
   return { filters: { ...filters, observedAt: first.observedAt.toISOString() }, intervals, total, totalSeconds,
-    nextCursor: rows.length > size ? intervals.at(-1).id : null };
+    ...(summarizeByAsset === undefined ? {} : { assetSummary }), nextCursor: rows.length > size ? intervals.at(-1).id : null };
 }
 
 function worklistCursor(cursor) {

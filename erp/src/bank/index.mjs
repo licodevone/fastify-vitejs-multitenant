@@ -861,7 +861,7 @@ function auditStatementLedger(entry, candidates, status) {
 }
 
 export async function getBankStatementEntryDossier(db, actor, id, {
-  auditLink, auditDocument, auditLedger, historyAction, historyLimit, historyCursor,
+  auditLink, auditDocument, auditLedger, historyAction, historyFrom, historyTo, historyLimit, historyCursor,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
@@ -886,11 +886,15 @@ export async function getBankStatementEntryDossier(db, actor, id, {
   if (historyAction !== undefined && !['MATCHED', 'UNMATCHED'].includes(historyAction)) {
     fail(400, 'Informe uma ação válida para o histórico.', 'INVALID_BANK_STATEMENT_HISTORY_ACTION');
   }
+  if ((historyFrom !== undefined && !isBusinessDate(historyFrom)) || (historyTo !== undefined && !isBusinessDate(historyTo))
+    || (historyFrom && historyTo && historyFrom > historyTo)) {
+    fail(400, 'Informe datas válidas em ordem crescente para o histórico.', 'INVALID_BANK_STATEMENT_HISTORY_DATES');
+  }
   if (historyCursor !== undefined && (typeof historyCursor !== 'string' || !/^[1-9]\d{0,18}$/.test(historyCursor)
       || historyCursor.trim() !== historyCursor || BigInt(historyCursor) > 9223372036854775807n)) {
     fail(400, 'Informe um cursor válido para o histórico.', 'INVALID_BANK_STATEMENT_HISTORY_CURSOR');
   }
-  const paged = [historyAction, historyLimit, historyCursor].some(value => value !== undefined);
+  const paged = [historyAction, historyFrom, historyTo, historyLimit, historyCursor].some(value => value !== undefined);
   const eventJson = `jsonb_build_object('id', event.id::text, 'action', event.action, 'documentType', event.document_type,
     'orderId', event.order_id, 'documentId', event.document_id, 'actorId', event.actor_id, 'occurredAt', event.occurred_at)`;
   const { rows: [row] } = await db.query(`
@@ -901,6 +905,12 @@ export async function getBankStatementEntryDossier(db, actor, id, {
         AND receipt.branch_id = target.branch_id AND receipt.account_id = target.account_id
       WHERE receipt.line_evidence @> jsonb_build_array(jsonb_build_object('statementEntryId', target.id))
       ORDER BY receipt.sequence DESC LIMIT $4
+    ),
+    history_scope AS NOT MATERIALIZED (
+      SELECT event.* FROM target JOIN erp_bank_statement_reconciliation_event event ON event.statement_entry_id = target.id
+      WHERE ($5::text IS NULL OR event.action = $5)
+        AND ($11::date IS NULL OR event.occurred_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($12::date IS NULL OR event.occurred_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
     )
     SELECT target.*, ARRAY(
       SELECT jsonb_build_object('id', receipt.id, 'importedBy', receipt.imported_by, 'importedAt', receipt.imported_at,
@@ -910,20 +920,17 @@ export async function getBankStatementEntryDossier(db, actor, id, {
       FROM receipts receipt ORDER BY receipt.sequence DESC
     ) AS receipts, ARRAY(
       SELECT ${eventJson}
-      FROM erp_bank_statement_reconciliation_event event WHERE event.statement_entry_id = target.id
-        AND ($5::text IS NULL OR event.action = $5) AND ($6::bigint IS NULL OR event.id < $6)
+      FROM history_scope event WHERE ($6::bigint IS NULL OR event.id < $6)
       ORDER BY event.id DESC LIMIT $7
     ) AS history,
     CASE WHEN $8::boolean THEN (SELECT ${eventJson} FROM erp_bank_statement_reconciliation_event event
       WHERE event.statement_entry_id = target.id ORDER BY event.id DESC LIMIT 1) END AS "latestEvent",
-    CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM erp_bank_statement_reconciliation_event event
-      WHERE event.statement_entry_id = target.id AND ($5::text IS NULL OR event.action = $5)) END AS "historyTotal",
+    CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM history_scope) END AS "historyTotal",
     CASE WHEN $10::boolean THEN (SELECT to_jsonb(document) FROM (${matchedDocumentEvidence}) document LIMIT 1) END AS "linkedDocument",
     ${auditLedger === '1' ? 'candidates.entries AS "ledgerCandidates", ledger_audit.status AS "ledgerStatus",' : ''}
-    ($6::bigint IS NULL OR EXISTS (SELECT 1 FROM erp_bank_statement_reconciliation_event event
-      WHERE event.statement_entry_id = target.id AND event.id = $6 AND ($5::text IS NULL OR event.action = $5))) AS "cursorFound"
+    ($6::bigint IS NULL OR EXISTS (SELECT 1 FROM history_scope event WHERE event.id = $6)) AS "cursorFound"
     FROM target ${auditLedger === '1' ? ledgerAuditJoin : ''}`, [actor.companyId, actor.branchId, id, receiptLimit + 1, historyAction ?? null, historyCursor ?? null,
-    size + 1, auditLink === '1', paged, auditDocument === '1']);
+    size + 1, auditLink === '1', paged, auditDocument === '1', historyFrom ?? null, historyTo ?? null]);
   if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   if (!row.cursorFound) fail(400, 'Use um cursor do histórico deste lançamento e recorte.', 'INVALID_BANK_STATEMENT_HISTORY_CURSOR');
   const entry = expose(row);
@@ -935,6 +942,7 @@ export async function getBankStatementEntryDossier(db, actor, id, {
     importReceipts, importReceiptsTruncated: row.receipts.length > receiptLimit,
     reconciliationHistory, reconciliationHistoryTruncated: truncated,
     ...(paged ? { historyPage: { action: historyAction ?? null, limit: size, cursor: historyCursor ?? null,
+      ...(historyFrom === undefined ? {} : { from: historyFrom }), ...(historyTo === undefined ? {} : { to: historyTo }),
       total: row.historyTotal, nextCursor: truncated ? reconciliationHistory.at(-1).id : null } } : {}),
     ...(auditLink === '1' ? { linkAudit: auditStatementLink(entry, row.latestEvent) } : {}),
     ...(auditDocument === '1' ? { documentAudit: auditStatementDocument(entry, row.linkedDocument) } : {}),

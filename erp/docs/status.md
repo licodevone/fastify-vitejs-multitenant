@@ -424,6 +424,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Vendas. A conferência bancária da fatura filtra recebimentos e reembolsos pelo código da conta de extrato da filial.
 - Implantação. A fila de aceites filtra as ondas pela data UTC do último aceite registrado, antes da contagem e da paginação.
 
+- Estoque. A lista das declarações de valoração por contagem e o JSON preservam a data de corte da fila no fuso da filial.
+- Fiscal. O dossiê das publicações tributárias de teste mostra a publicação e o registro regulatório vinculado na data de corte UTC.
+- Tesouraria. O dossiê da linha do extrato filtra os eventos de conciliação por intervalo inclusivo em UTC antes da paginação.
+- Manutenção. O histórico de indisponibilidade oferece contagem de ordens e duração total por ativo no painel e no JSON, considerando todo o recorte filtrado.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

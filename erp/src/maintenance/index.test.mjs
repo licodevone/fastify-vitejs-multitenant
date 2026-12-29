@@ -150,6 +150,20 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(filteredNext.totalSeconds, filtered.totalSeconds);
     assert.equal(filteredNext.intervals[0].durationSeconds, '3600');
     assert.equal(filteredNext.nextCursor, null);
+    const byAsset = { ...criteria, summarizeByAsset: '1' };
+    const summarized = await listMaintenanceDowntime(db, local, byAsset);
+    assert.deepEqual(summarized.assetSummary, [
+      { assetCode: 'M-01', intervalCount: '1', totalSeconds: '7200' },
+      { assetCode: 'M-02', intervalCount: '1', totalSeconds: '3600' },
+    ]);
+    assert.equal(summarized.filters.summarizeByAsset, '1');
+    assert.deepEqual(summarized.intervals, filtered.intervals);
+    const nextAssetPage = await listMaintenanceDowntime(db, local,
+      { ...byAsset, observedAt: summarized.filters.observedAt, cursor: summarized.nextCursor });
+    assert.deepEqual(nextAssetPage.assetSummary, summarized.assetSummary);
+    assert.deepEqual(nextAssetPage.intervals, filteredNext.intervals);
+    await assert.rejects(listMaintenanceDowntime(null, local, { ...criteria, summarizeByAsset: '0' }),
+      { code: 'INVALID_MAINTENANCE_DOWNTIME_ASSET_SUMMARY' });
     const tooShort = await listMaintenanceDowntime(db, local, { ...selection, status: 'CANCELLED', minDurationMinutes: '61' });
     assert.deepEqual(tooShort.intervals, []);
     assert.equal(tooShort.totalSeconds, '0');

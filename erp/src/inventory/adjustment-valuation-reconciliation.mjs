@@ -11,10 +11,16 @@ const columns = `record.id, record.count_id AS "countId", record.basis_id AS "ba
   record.reason, record.status, record.created_by AS "createdBy", record.created_at AS "createdAt",
   record.reviewed_by AS "reviewedBy", record.reviewed_at AS "reviewedAt", record.review_reason AS "reviewReason",
   record.supersedes_id AS "supersedesId"`;
-const reconciliationSuccessor = (cutoff = 'NULL::timestamptz') =>
-  `(SELECT successor.id FROM erp_inventory_adjustment_valuation_reconciliation successor
-    WHERE successor.supersedes_id = record.id AND (${cutoff} IS NULL OR successor.created_at < ${cutoff})) AS "supersededById"`;
-const successorColumn = reconciliationSuccessor();
+const successorColumn = `(SELECT successor.id FROM erp_inventory_adjustment_valuation_reconciliation successor
+  WHERE successor.supersedes_id = record.id AND (clock.cutoff IS NULL OR successor.created_at < clock.cutoff)) AS "supersededById"`;
+const reconciliationClock = `WITH branch_clock AS (
+  SELECT ${inventoryBranchZone} AS zone FROM erp_branch branch
+  LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+  WHERE branch.company_id = $1 AND branch.id = $2
+), clock AS (
+  SELECT zone, (($5::date + 1)::timestamp AT TIME ZONE zone) AS cutoff FROM branch_clock
+)`;
+const reviewAfterCutoffColumn = `coalesce(record.reviewed_at >= clock.cutoff, false) AS "reviewAfterCutoff"`;
 const comparisonFields = `basis.movement_id::text AS "basisMovementId", basis.currency AS "basisCurrency",
   basis.quantity_delta::text AS "basisQuantityDelta", basis.value_delta_minor::text AS "basisValueDeltaMinor"`;
 const pageSize = 100;
@@ -52,6 +58,16 @@ function requiredText(value, limit, label) {
     fail(400, `Informe ${label} com até ${limit} caracteres.`, 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_INPUT');
   }
   return text;
+}
+
+function validateCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida para as conferências.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF');
+  }
+}
+
+function reviewAtCutoff({ reviewAfterCutoff, ...record }) {
+  return reviewAfterCutoff ? { ...record, status: 'PENDING', reviewedBy: null, reviewedAt: null, reviewReason: null } : record;
 }
 
 function compareDeclaration(record, basis) {
@@ -94,19 +110,24 @@ async function approvedBasis(client, actor, countId) {
   return valuationBasis;
 }
 
-export async function listInventoryAdjustmentValuationReconciliations(db, actor, countId) {
+export async function listInventoryAdjustmentValuationReconciliations(db, actor, countId, { asOf } = {}) {
   const keys = scope(actor, countId, ['accounting_manager', 'controller']);
-  const { rows: [report] } = await db.query(`SELECT ARRAY(
+  validateCutoff(asOf);
+  const { rows: [report] } = await db.query(`${reconciliationClock}
+    SELECT clock.zone AS "timeZone", ARRAY(
       SELECT row_to_json(entry) FROM (
-        SELECT ${columns}, ${comparisonFields}, ${successorColumn} FROM erp_inventory_adjustment_valuation_reconciliation record
+        SELECT ${columns}, ${comparisonFields}, ${successorColumn}, ${reviewAfterCutoffColumn}
+        FROM erp_inventory_adjustment_valuation_reconciliation record
         JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
         WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = $3
+          AND (clock.cutoff IS NULL OR record.created_at < clock.cutoff)
         ORDER BY record.sequence DESC LIMIT $4
       ) entry
-    ) AS reconciliations FROM erp_inventory_count
-    WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND status = 'APPROVED'`, [...keys, pageSize + 1]);
+    ) AS reconciliations FROM erp_inventory_count CROSS JOIN clock
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND status = 'APPROVED'`, [...keys, pageSize + 1, asOf ?? null]);
   if (!report) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
-  return { reconciliations: report.reconciliations.slice(0, pageSize).map(exposeComparison),
+  return { ...(asOf === undefined ? {} : { asOf, timeZone: report.timeZone }),
+    reconciliations: report.reconciliations.slice(0, pageSize).map(row => exposeComparison(reviewAtCutoff(row))),
     truncated: report.reconciliations.length > pageSize };
 }
 
@@ -115,18 +136,10 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
   if (typeof reconciliationId !== 'string' || !uuid.test(reconciliationId)) {
     fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
   }
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte válida para as conferências.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF');
-  }
-  const { rows: [stored] } = await db.query(`WITH branch_clock AS (
-      SELECT ${inventoryBranchZone} AS zone FROM erp_branch branch
-      LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
-      WHERE branch.company_id = $1 AND branch.id = $2
-    ), clock AS (
-      SELECT zone, (($5::date + 1)::timestamp AT TIME ZONE zone) AS cutoff FROM branch_clock
-    )
-    SELECT ${columns}, ${reconciliationSuccessor('clock.cutoff')}, zone AS "timeZone",
-    coalesce(record.reviewed_at >= clock.cutoff, false) AS "reviewAfterCutoff",
+  validateCutoff(asOf);
+  const { rows: [stored] } = await db.query(`${reconciliationClock}
+    SELECT ${columns}, ${successorColumn}, zone AS "timeZone",
+    ${reviewAfterCutoffColumn},
     jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
       'currency', basis.currency, 'unitCostMinor', basis.unit_cost_minor::text, 'quantityDelta', basis.quantity_delta::text,
       'valueDeltaMinor', basis.value_delta_minor::text, 'evidenceReference', basis.evidence_reference,
@@ -146,15 +159,14 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
       AND (clock.cutoff IS NULL OR record.created_at < clock.cutoff)`, [...keys, reconciliationId, asOf ?? null]);
   if (!stored) fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
 
-  const { valuationBasis, timeZone, reviewAfterCutoff, ...declaration } = stored;
+  const { valuationBasis, timeZone, ...storedDeclaration } = stored;
+  const declaration = reviewAtCutoff(storedDeclaration);
   const comparison = compareDeclaration(declaration, valuationBasis);
   const adjustment = await readInventoryAdjustment(db, actor, countId);
   return {
     schemaVersion: 1,
     ...(asOf === undefined ? {} : { asOf, timeZone }),
-    reconciliation: { ...declaration, ...(reviewAfterCutoff
-      ? { status: 'PENDING', reviewedBy: null, reviewedAt: null, reviewReason: null } : {}),
-      mismatches: comparison.filter(row => !row.matches).map(row => row.field) },
+    reconciliation: { ...declaration, mismatches: comparison.filter(row => !row.matches).map(row => row.field) },
     valuationBasis,
     comparison,
     currentTrace: {

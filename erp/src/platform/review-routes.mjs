@@ -302,7 +302,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${publicationPath}/:id/export`, async (request, reply) => {
-    const report = await exportTaxCatalogPublicationDossier(pool, requireActor(request), request.params.id);
+    const report = await exportTaxCatalogPublicationDossier(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-publicacao-tributaria-teste.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -629,7 +629,9 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   return section;
 }
 
-function renderValuationReconciliations(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm, allowCreate = true }) {
+function renderValuationReconciliations(path, {
+  actor, api, element, button, makeTable, activityDate, openOperationalForm, allowCreate = true, asOf,
+}) {
   const details = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -638,14 +640,16 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   let loading = false;
   let loaded = false;
+  const cutoffParams = new URLSearchParams(asOf ? { asOf } : {});
+  const cutoffQuery = asOf ? `?${cutoffParams}` : '';
   details.append(element('summary', 'Conferências de referência de valoração'), output);
   details.addEventListener('toggle', async () => {
     if (!details.open || loaded || loading) return;
     loading = true;
     output.textContent = 'Consultando referências de valoração…';
     try {
-      const { reconciliations, truncated } = await api(path);
-      const canDeclare = allowCreate && actor.role === 'accounting_manager'
+      const { reconciliations, truncated, timeZone } = await api(`${path}${cutoffQuery}`);
+      const canDeclare = !asOf && allowCreate && actor.role === 'accounting_manager'
         && !reconciliations.some(record => ['PENDING', 'APPROVED'].includes(record.status));
       const declarationFields = [
         { name: 'valuationReference', label: 'Referência da valoração', options: { maxLength: 160 } },
@@ -657,19 +661,19 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
       const rows = reconciliations.map(record => {
         const controls = element('div', undefined, 'filter');
         const dossier = element('a', 'Baixar dossiê em JSON', 'secondary');
-        dossier.href = `${path}/${encodeURIComponent(record.id)}/export`;
+        dossier.href = `${path}/${encodeURIComponent(record.id)}/export${cutoffQuery}`;
         controls.append(dossier);
         for (const [id, label] of [[record.supersedesId, 'Baixar declaração anterior'], [record.supersededById, 'Baixar reapresentação']]) {
           if (!id) continue;
           const link = element('a', label, 'secondary');
-          link.href = `${path}/${encodeURIComponent(id)}/export`;
+          link.href = `${path}/${encodeURIComponent(id)}/export${cutoffQuery}`;
           controls.append(link);
         }
         if (canDeclare && record.status === 'REJECTED' && !record.supersededById) {
           controls.append(button('Reapresentar declaração', () => openOperationalForm('Reapresentar declaração de valoração',
             path, declarationFields, `Declaração rejeitada: ${record.valuationReference}.`, { supersedesId: record.id })));
         }
-        if (actor.role === 'controller' && record.status === 'PENDING' && record.createdBy !== actor.id) {
+        if (!asOf && actor.role === 'controller' && record.status === 'PENDING' && record.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) {
             if (decision === 'approve' && record.mismatches.length) continue;
             controls.append(button(label, () => openOperationalForm(`${label} conferência da valoração`,
@@ -682,6 +686,12 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
           record.reviewedBy ? `${record.reviewedBy} · ${activityDate(record.reviewedAt)} · ${record.reviewReason}` : '—', controls];
       });
       output.replaceChildren();
+      if (asOf) output.append(element('p', `Histórico até ${asOf} · ${timeZone}`));
+      const downloadParams = new URLSearchParams(cutoffParams);
+      downloadParams.set('download', '1');
+      const download = element('a', 'Baixar conferências da contagem em JSON', 'secondary');
+      download.href = `${path}?${downloadParams}`;
+      output.append(download);
       if (canDeclare && !reconciliations.length) {
         output.append(button('Declarar referência de valoração', () =>
           openOperationalForm('Declarar referência de valoração', path, declarationFields)));
@@ -770,7 +780,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
         dossier.href = `${countPath}/${encodeURIComponent(row.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ''}`;
         const controls = element('div');
         controls.append(dossier);
-        if (!asOf) controls.append(renderValuationReconciliations(countPath, { ...context, allowCreate: false }));
+        controls.append(renderValuationReconciliations(countPath, { ...context, allowCreate: false, asOf }));
         const comparison = element('details');
         const { declared, documented } = row;
         comparison.append(element('summary', row.mismatches.map(code => fields[code] ?? code).join(' · ') || 'Sem divergências'),

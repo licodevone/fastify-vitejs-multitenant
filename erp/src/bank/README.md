@@ -76,7 +76,7 @@ A trilha do lançamento registra as novas conciliações e desconciliações na 
 
 O dossiê da linha e a versão JSON em `/api/bank/statements/:id/export` aceitam `auditLink=1`. O campo `linkAudit` confere o tipo, o pedido e a referência do documento vigente com o último evento. Após uma desconciliação, a ausência de vínculo é o resultado esperado. `CONSISTENT` indica compatibilidade com o evento, `DIVERGENT` identifica campos diferentes, e `NO_HISTORY` indica ausência de eventos para comparar. O painel mostra a conferência no histórico da linha do extrato.
 
-Use `historyAction` (`MATCHED` ou `UNMATCHED`) e `historyLimit` (de 1 a 100) para filtrar e paginar os eventos do dossiê. O campo `historyPage` mostra o total antes da paginação e o `nextCursor`, que pode ser enviado como `historyCursor` nos mesmos filtros. O painel consulta até 25 eventos por página e permite exportar o recorte. A conferência do vínculo vigente continua usando o último evento geral da linha.
+Use `historyAction` (`MATCHED` ou `UNMATCHED`), `historyFrom` e `historyTo` para filtrar os eventos do dossiê e `historyLimit` (de 1 a 100) para paginar. As datas são opcionais, inclusivas e seguem `AAAA-MM-DD` em UTC. O campo `historyPage` mostra as datas informadas, o total antes da paginação e o `nextCursor`, que pode ser enviado como `historyCursor` nos mesmos filtros. O painel consulta até 25 eventos por página e permite exportar o recorte. A conferência do vínculo vigente continua usando o último evento geral da linha.
 
 Use `documentId` com o UUID do pedido de compra ou venda para conferir pagamentos, recebimentos e reembolsos daquele pedido na filial. O filtro aplica-se às linhas, aos totais e às faixas de idade. A exportação inclui `filters.documentId` com o UUID normalizado.
 

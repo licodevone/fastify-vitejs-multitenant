@@ -6,17 +6,25 @@ const roles = ['tax_rule_maker', 'tax_rule_checker', 'controller', 'accounting_m
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pageSize = 100;
 const statuses = new Set(['PENDING', 'CONFIRMED', 'REJECTED']);
-const cutoffEnd = "(($9::date + 1)::timestamp AT TIME ZONE 'UTC')";
-const reviewedAfterCutoff = `publication.reviewed_at >= ${cutoffEnd}`;
-const historicalStatus = `CASE WHEN ${reviewedAfterCutoff} THEN 'PENDING' ELSE publication.status END`;
+const utcDayEnd = parameter => `((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC')`;
+const publicationStatus = cutoffEnd => cutoffEnd
+  ? `CASE WHEN publication.reviewed_at >= ${cutoffEnd} THEN 'PENDING' ELSE publication.status END`
+  : 'publication.status';
 
-function publicationProjection(asOf) {
-  const status = asOf ? historicalStatus : 'publication.status';
-  const reviewField = field => asOf ? `CASE WHEN ${reviewedAfterCutoff} THEN NULL ELSE publication.${field} END` : `publication.${field}`;
+function validateCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'TAX_CATALOG_PUBLICATION_INVALID_CUTOFF');
+  }
+}
+
+function publicationProjection(cutoffEnd) {
+  const reviewField = field => cutoffEnd
+    ? `CASE WHEN publication.reviewed_at >= ${cutoffEnd} THEN NULL ELSE publication.${field} END`
+    : `publication.${field}`;
   return `SELECT publication.id, publication.rule_version_id AS "ruleVersionId", version.rule_key AS "ruleKey",
     version.version, rule.jurisdiction, version.source_reference AS "sourceReference", publication.environment,
     publication.regulatory_change_id AS "regulatoryChangeId", publication.reference,
-    publication.evidence_reference AS "evidenceReference", publication.reason, ${status} AS status,
+    publication.evidence_reference AS "evidenceReference", publication.reason, ${publicationStatus(cutoffEnd)} AS status,
     publication.created_by AS "createdBy", publication.created_at AS "createdAt", ${reviewField('reviewed_by')} AS "reviewedBy",
     ${reviewField('reviewed_at')} AS "reviewedAt", ${reviewField('review_reason')} AS "reviewReason"
   FROM erp_tax_catalog_publication publication
@@ -75,15 +83,15 @@ async function readTaxCatalogPublications(db, actor, {
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as publicações.', 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
   }
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'TAX_CATALOG_PUBLICATION_INVALID_CUTOFF');
-  }
+  validateCutoff(asOf);
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
     || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido de datas do parecer em UTC.', 'TAX_CATALOG_PUBLICATION_INVALID_REVIEW_RANGE');
   }
-  const { rows } = await db.query(`${publicationProjection(asOf)} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
-    AND ($4::text IS NULL OR (${asOf ? historicalStatus : 'publication.status'}) = $4)
+  const cutoffEnd = utcDayEnd('$9');
+  const cutoff = asOf && cutoffEnd;
+  const { rows } = await db.query(`${publicationProjection(cutoff)} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
+    AND ($4::text IS NULL OR (${publicationStatus(cutoff)}) = $4)
     AND ($6::uuid IS NULL OR publication.regulatory_change_id = $6)
     AND ($7::text IS NULL OR strpos(lower(publication.reference), lower($7)) > 0)
     AND ($9::date IS NULL OR publication.created_at < ${cutoffEnd})
@@ -116,17 +124,27 @@ export async function exportTaxCatalogPublications(db, actor, selection) {
   return { schemaVersion: 1, filters, ...registry };
 }
 
-export async function exportTaxCatalogPublicationDossier(db, actor, id) {
-  const params = scope(actor);
-  const { rows: [record] } = await db.query(`WITH selected AS (${publicationProjection()} AND publication.id = $3)
+export async function exportTaxCatalogPublicationDossier(db, actor, id, { asOf } = {}) {
+  const scopeKeys = scope(actor);
+  validateCutoff(asOf);
+  const params = [...scopeKeys, identifier(id)];
+  const cutoffEnd = asOf && utcDayEnd('$4');
+  if (cutoffEnd) params.push(asOf);
+  // A linked change has already been approved. Its only subsequent transition records activation.
+  const linkedStatus = cutoffEnd ? `CASE WHEN change.status = 'ACTIVATION_RECORDED' AND EXISTS (
+    SELECT 1 FROM erp_regulatory_change_event event
+    WHERE event.change_id = change.id AND event.action = 'record_activation' AND event.occurred_at >= ${cutoffEnd}
+  ) THEN 'APPROVED' ELSE change.status END` : 'change.status';
+  const { rows: [record] } = await db.query(`WITH selected AS (${publicationProjection(cutoffEnd)} AND publication.id = $3
+      ${cutoffEnd ? `AND publication.created_at < ${cutoffEnd}` : ''})
     SELECT selected.*, (SELECT jsonb_build_object('id', change.id, 'title', change.title, 'jurisdiction', change.jurisdiction,
-      'effectiveDate', to_char(change.effective_date, 'YYYY-MM-DD'), 'status', change.status)
+      'effectiveDate', to_char(change.effective_date, 'YYYY-MM-DD'), 'status', ${linkedStatus})
       FROM erp_regulatory_change change WHERE change.id = selected."regulatoryChangeId"
         AND change.company_id = $1 AND change.branch_id = $2) AS "linkedRegulatoryChange"
-    FROM selected`, [...params, identifier(id)]);
+    FROM selected`, params);
   if (!record) fail(404, 'Publicação não encontrada nesta filial.', 'TAX_CATALOG_PUBLICATION_NOT_FOUND');
   const { linkedRegulatoryChange, ...publication } = record;
-  return { schemaVersion: 1, publication, linkedRegulatoryChange };
+  return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }), publication, linkedRegulatoryChange };
 }
 
 export async function createTaxCatalogPublication(client, actor, input) {

@@ -597,6 +597,35 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     { code: 'INVALID_BANK_STATEMENT_HISTORY_CURSOR' });
   await assert.rejects(getBankStatementEntryDossier(db, treasury, first.entries[1].id, { historyCursor }),
     { code: 'INVALID_BANK_STATEMENT_HISTORY_CURSOR' });
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT history_date_fixture');
+    await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+    const { rows: [start, end, outside] } = await client.query(`INSERT INTO erp_bank_statement_reconciliation_event
+      (statement_entry_id, action, document_type, order_id, document_id, actor_id, occurred_at)
+      VALUES ($1, 'MATCHED', 'PURCHASE_PAYMENT', $2, 'PAY-1', $3, '2001-01-15T00:00:00Z'),
+        ($1, 'UNMATCHED', 'PURCHASE_PAYMENT', $2, 'PAY-1', $3, '2001-01-15T23:59:59.999Z'),
+        ($1, 'UNMATCHED', 'PURCHASE_PAYMENT', $2, 'PAY-1', $3, '2001-01-16T00:00:00Z')
+      RETURNING id::text`, [statementEntryId, purchase.id, controller.id]);
+    const dates = { historyFrom: '2001-01-15', historyTo: '2001-01-15' };
+    const page = await getBankStatementEntryDossier(client, treasury, statementEntryId, { ...dates, auditLink: '1', historyLimit: '1' });
+    assert.deepEqual(page.historyPage, { action: null, limit: 1, cursor: null, from: dates.historyFrom, to: dates.historyTo,
+      total: '2', nextCursor: end.id });
+    assert.deepEqual(page.reconciliationHistory.map(event => event.id), [end.id]);
+    assert.deepEqual(page.linkAudit, { status: 'CONSISTENT', latestEventId: outside.id, differences: [] });
+    const next = await getBankStatementEntryDossier(client, treasury, statementEntryId, { ...dates, historyLimit: '1', historyCursor: end.id });
+    assert.deepEqual(next.reconciliationHistory.map(event => event.id), [start.id]);
+    assert.equal(next.historyPage.nextCursor, null);
+    const action = await getBankStatementEntryDossier(client, treasury, statementEntryId, { historyTo: dates.historyTo, historyAction: 'MATCHED' });
+    assert.deepEqual(action.reconciliationHistory.map(event => event.id), [start.id]);
+    await assert.rejects(getBankStatementEntryDossier(client, treasury, statementEntryId, { ...dates, historyCursor: outside.id }),
+      { code: 'INVALID_BANK_STATEMENT_HISTORY_CURSOR' });
+    await client.query('ROLLBACK TO SAVEPOINT history_date_fixture');
+  });
+  for (const filters of [{ historyFrom: '2001-02-29' }, { historyTo: ['2001-01-15'] },
+    { historyFrom: '2001-01-16', historyTo: '2001-01-15' }]) {
+    await assert.rejects(getBankStatementEntryDossier(null, treasury, statementEntryId, filters),
+      { code: 'INVALID_BANK_STATEMENT_HISTORY_DATES' });
+  }
   await assert.rejects(db.query('DELETE FROM erp_bank_statement_reconciliation_event WHERE statement_entry_id = $1', [statementEntryId]), /immutable/);
   assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, first.receipt.id), firstDossier);
   assert.deepEqual(await listBankReconciliationWorklist(db, controller, scopedWorklist), scopedReport);

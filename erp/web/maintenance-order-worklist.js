@@ -82,7 +82,8 @@ export function renderMaintenanceDowntime({ api, element, field, makeTable }) {
   form.append(field('from', 'Data inicial (UTC)', { type: 'date' }), field('to', 'Data final (UTC)', { type: 'date' }),
     field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }),
     field('status', 'Situação na apuração', { optional: true, choices: [['', 'Todas'], ...Object.entries(downtimeStates)] }),
-    field('minDurationMinutes', 'Duração mínima no recorte (minutos)', { optional: true, type: 'number', min: 0, max: 5256000 }), submit);
+    field('minDurationMinutes', 'Duração mínima no recorte (minutos)', { optional: true, type: 'number', min: 0, max: 5256000 }),
+    field('summarizeByAsset', 'Resumo por ativo', { optional: true, choices: [['', 'Ocultar'], ['1', 'Exibir']] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
 
@@ -91,7 +92,7 @@ export function renderMaintenanceDowntime({ api, element, field, makeTable }) {
     submit.disabled = true;
     output.textContent = 'Consultando intervalos…';
     try {
-      const { filters, intervals, total, totalSeconds, nextCursor } = await api(`${downtimePath}?${query}`);
+      const { filters, intervals, total, totalSeconds, assetSummary, nextCursor } = await api(`${downtimePath}?${query}`);
       const captured = new URLSearchParams(query);
       captured.set('observedAt', filters.observedAt);
       const download = element('a', 'Baixar página em JSON', 'secondary');
@@ -101,6 +102,9 @@ export function renderMaintenanceDowntime({ api, element, field, makeTable }) {
       download.download = 'indisponibilidade-manutencao.json';
       output.replaceChildren(element('p', `${total} intervalo(s) no recorte · ${totalSeconds.replace('.', ',')} s de indisponibilidade ao todo`),
         element('p', `Apurado em ${downtimeTimestamp.format(new Date(filters.observedAt))} UTC`));
+      if (assetSummary?.length) output.append(element('h4', 'Indisponibilidade por ativo'),
+        makeTable(['Ativo', 'Intervalos', 'Indisponibilidade total (s)'], assetSummary.map(row =>
+          [row.assetCode, row.intervalCount, row.totalSeconds.replace('.', ',')])));
       if (intervals.length) output.append(makeTable(['Ativo', 'Ordem', 'Situação na apuração', 'Início no recorte (UTC)', 'Fim no recorte (UTC)', 'Duração (s)'],
         intervals.map(row => [row.assetCode, row.id, downtimeStates[row.status], downtimeTimestamp.format(new Date(row.coveredFrom)),
           downtimeTimestamp.format(new Date(row.coveredTo)), row.durationSeconds.replace('.', ',')])));

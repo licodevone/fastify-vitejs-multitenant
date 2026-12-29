@@ -52,12 +52,13 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
         ], "Registre a evidência da versão sintética no ambiente de teste.", { ruleVersionId: rule.id })));
       }
       const labels = { PENDING: "Em revisão", CONFIRMED: "Confirmada", REJECTED: "Rejeitada" };
-      const publicationRow = (row, historical) => {
+      const publicationRow = (row, asOf) => {
         const tools = element("div", undefined, "filter");
-        const dossier = element("a", "Baixar dossiê atual da publicação em JSON", "secondary");
-        dossier.href = `${path}/${encodeURIComponent(row.id)}/export`;
+        const dossier = element("a", asOf ? "Baixar dossiê da publicação na data de corte em JSON" : "Baixar dossiê atual da publicação em JSON", "secondary");
+        const query = asOf ? `?${new URLSearchParams({ asOf })}` : "";
+        dossier.href = `${path}/${encodeURIComponent(row.id)}/export${query}`;
         tools.append(dossier);
-        if (!historical && actor.role === "tax_rule_checker" && row.status === "PENDING" && row.createdBy !== actor.id) {
+        if (!asOf && actor.role === "tax_rule_checker" && row.status === "PENDING" && row.createdBy !== actor.id) {
           for (const [decision, label] of [["confirm", "Confirmar"], ["reject", "Rejeitar"]]) tools.append(button(label, () => openOperationalForm(
             `${label} publicação de teste`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], "", { decision },
           )));
@@ -81,7 +82,7 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
         const asOf = params.get("asOf");
         results.replaceChildren(publications.length
           ? makeTable(["Publicação", "Evidência", "Registro regulatório", "Situação", "Justificativa", "Parecer", "Ações"],
-            publications.map(row => publicationRow(row, asOf !== null)))
+            publications.map(row => publicationRow(row, asOf)))
           : element("p", "Nenhuma publicação de teste neste recorte."));
         if (asOf) results.prepend(element("p", `Situação ao fim de ${asOf} (UTC).`));
         const navigation = element("div", undefined, "filter");
