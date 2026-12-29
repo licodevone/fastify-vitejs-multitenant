@@ -12817,4 +12817,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(finalizedProjectedReview.reconciliationAudit.latestEvent.action, 'MATCHED');
   const unlinkProjected = await post(controller, `/api/purchases/${projectedReviewPurchaseId}/actions/unreconcile`, {
     paymentId: 'P-PROJETADO', statementEntryId: statementForReview.id,
-    version: linkedProjectedPurchase.payments[0].reconcili
+    version: linkedProjectedPurchase.payments[0].reconciliation.version ?? 1, reason: 'Desconciliação para nova conferência',
+  });
+  assert.equal(unlinkProjected.statusCode, 200, unlinkProjected.payload);
+  const unlinkedProjectedReview = await get(`${projectedReviewPath}?download=1`, treasury);
+  assert.equal(unlinkedProjectedReview.entry.matched, false);
+  assert.equal(unlinkedProjectedReview.reconciliationAudit.status, 'UNLINKED');
+  assert.equal(unlinkedProjectedReview.reconciliationAudit.latestEvent.action, 'UNMATCHED');
+  assert.deepEqual(unlinkedProjectedReview.review, projectedReviewReport.review);
+});
