@@ -434,6 +434,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Contabilidade. As mutações do patrimônio líquido detalham os outros movimentos por módulo de origem e moeda, com débitos, créditos e efeito líquido.
 - Operação técnica. O parecer que rejeita um ensaio interno de NF-e aprovado na execução gera alerta pela data da revisão e referência interna.
 
+- Fiscal. A trilha da filial permite exportar um ensaio de NF-e com a captura original e o parecer disponível na data de corte.
+- Implantação. A comparação de ensaios de corte e retorno preserva a data UTC da consulta no painel, na API e no JSON.
+- Operação técnica. O ensaio de recuperação aceita um volume Docker pré-provisionado e registra a retenção dos artefatos e a situação da verificação de independência física.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

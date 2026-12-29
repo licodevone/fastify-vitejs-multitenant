@@ -1109,11 +1109,10 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
           `${row.restoredCount} / ${row.baselineCount} (Δ ${diagnosis.countDelta})`,
           `${row.elapsedMinutes} / ${row.targetMinutes} min (Δ ${diagnosis.minutesDelta} min)`,
           cause, labels[row.status], row.reviewReason ?? row.reason];
-        if (asOf) return cells;
         const controls = element('div', undefined, 'filter');
         controls.append(renderRehearsalComparison(`${path}/${encodeURIComponent(row.id)}/comparison`,
-          { api, element, makeTable, labels }));
-        if (actor.role === 'rollout_approver' && active && row.status === 'PENDING' && row.createdBy !== actor.id) {
+          { api, element, makeTable, labels, asOf }));
+        if (!asOf && actor.role === 'rollout_approver' && active && row.status === 'PENDING' && row.createdBy !== actor.id) {
           const decisions = row.restoredWithinTarget ? [['confirm', 'Confirmar'], ['return', 'Devolver']] : [['return', 'Devolver']];
           for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
             `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
@@ -1123,7 +1122,7 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
       });
       records.hidden = Boolean(asOf);
       results.replaceChildren(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
-        'Duração / prazo', 'Diagnóstico', 'Situação', 'Justificativa', ...(asOf ? [] : ['Ações'])], rows)
+        'Duração / prazo', 'Diagnóstico', 'Situação', 'Justificativa', asOf ? 'Comparação' : 'Ações'], rows)
         : element('p', 'Nenhum ensaio neste recorte.'));
       const visit = cursor => {
         const page = new URLSearchParams(params);
@@ -1151,7 +1150,7 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
   return section;
 }
 
-function renderRehearsalComparison(path, { api, element, makeTable, labels }) {
+function renderRehearsalComparison(path, { api, element, makeTable, labels, asOf }) {
   const panel = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
@@ -1162,9 +1161,11 @@ function renderRehearsalComparison(path, { api, element, makeTable, labels }) {
     loading = true;
     result.textContent = 'Comparando evidências dos ensaios…';
     try {
-      const { current, previous, variation } = await api(path);
+      const query = new URLSearchParams(asOf ? { asOf } : {});
+      const { current, previous, variation } = await api(asOf ? `${path}?${query}` : path);
       const download = element('a', 'Baixar comparação em JSON', 'secondary');
-      download.href = `${path}?download=1`;
+      query.set('download', '1');
+      download.href = `${path}?${query}`;
       if (!previous) {
         result.replaceChildren(element('p', 'Este foi o primeiro ensaio registrado para esta autorização de virada.'), download);
         return;

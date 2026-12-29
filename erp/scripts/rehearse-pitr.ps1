@@ -5,7 +5,9 @@ param(
     [ValidateRange(0, 100000)]
     [int] $SyntheticProductCount = 1000,
     [ValidateRange(1, 86400000)]
-    [int] $MaxRestoreMilliseconds
+    [int] $MaxRestoreMilliseconds,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{1,127}$')]
+    [string] $ArtifactVolume
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +35,7 @@ $rehearsal = @'
 set -eu
 source=/tmp/pitr-source
 restored=/tmp/pitr-restored
-artifact=/var/lib/postgresql/data
+artifact=/var/lib/postgresql/data/$ERP_PITR_RUN_ID
 archive=$artifact/wal
 backup=$artifact/backup
 fixture_size=$ERP_PITR_SYNTHETIC_PRODUCT_COUNT
@@ -51,15 +53,16 @@ query() {
 }
 
 prepare_source() {
+mkdir -m 700 "$artifact"
 mkdir -m 700 "$archive"
 initdb --no-locale --auth=trust -D "$source" >/tmp/pitr-init.log 2>&1
-cat >> "$source/postgresql.conf" <<'CONFIG'
+cat >> "$source/postgresql.conf" <<CONFIG
 listen_addresses = ''
 unix_socket_directories = '/tmp'
 port = 5443
 wal_level = replica
 archive_mode = on
-archive_command = 'if test -f /var/lib/postgresql/data/wal/%f; then cmp /var/lib/postgresql/data/wal/%f %p; else cp %p /var/lib/postgresql/data/wal/%f.tmp && mv /var/lib/postgresql/data/wal/%f.tmp /var/lib/postgresql/data/wal/%f; fi'
+archive_command = 'if test -f "$archive/%f"; then cmp "$archive/%f" "%p"; else cp "%p" "$archive/%f.tmp" && mv "$archive/%f.tmp" "$archive/%f"; fi'
 CONFIG
 pg_ctl -D "$source" -l /tmp/pitr-source.log -w -t 60 start >/dev/null
 query 5443 <<'SCHEMA'
@@ -235,11 +238,11 @@ printf '%s\n' "$archived_wal" > "$artifact/archived-wal"
 restore_backup() {
 pg_verifybackup "$backup"
 cp -a "$backup" "$restored"
-cat >> "$restored/postgresql.conf" <<'RECOVERY'
+cat >> "$restored/postgresql.conf" <<RECOVERY
 port = 5444
 archive_mode = off
 hot_standby = off
-restore_command = 'test -f /var/lib/postgresql/data/wal/%f && cp /var/lib/postgresql/data/wal/%f %p'
+restore_command = 'test -f "$archive/%f" && cp "$archive/%f" "%p"'
 recovery_target_name = 'erp_pitr_target'
 recovery_target_action = promote
 RECOVERY
@@ -488,11 +491,23 @@ $dockerArgs += @('--env', "ERP_PITR_SYNTHETIC_PRODUCT_COUNT=$SyntheticProductCou
 if ($ReportPath) { $dockerArgs += @('--env', 'ERP_PITR_REPORT=1') }
 $prefix = 'ERP_PITR_REPORT '
 $evidence = $null
-$volume = 'erp-pitr-' + [guid]::NewGuid().ToString('N')
-& docker volume create $volume | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Não foi possível criar o volume de contingência do ensaio PITR.' }
+$runId = 'erp-pitr-' + [guid]::NewGuid().ToString('N')
+$dockerArgs += @('--env', "ERP_PITR_RUN_ID=$runId")
+$temporaryVolume = -not $PSBoundParameters.ContainsKey('ArtifactVolume')
+$volume = $runId
+$driver = 'local'
+if ($temporaryVolume) {
+    & docker volume create $volume | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Não foi possível criar o volume de contingência do ensaio PITR.' }
+} else {
+    $volume = $ArtifactVolume
+    $driver = & docker volume inspect --format '{{.Driver}}' $volume
+    if ($LASTEXITCODE -ne 0 -or -not $driver) { throw 'Informe um volume de artefatos já provisionado no Docker.' }
+    Write-Output "Artefatos do ensaio em $volume/$runId"
+}
 try {
     $mount = "type=volume,source=$volume,target=/var/lib/postgresql/data"
+    if (-not $temporaryVolume) { $mount += ',volume-nocopy' }
     $sourceTimer = [Diagnostics.Stopwatch]::StartNew()
     $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=source --mount $mount postgres:17-alpine -s
     if ($LASTEXITCODE -ne 0) { throw "A preparação do backup PITR retornou código $LASTEXITCODE." }
@@ -514,8 +529,10 @@ try {
         throw "A restauração e a conferência excederam o limite de $MaxRestoreMilliseconds ms."
     }
 } finally {
-    & docker volume rm $volume | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Warning "O volume temporário $volume não pôde ser removido." }
+    if ($temporaryVolume) {
+        & docker volume rm $volume | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Warning "O volume temporário $volume não pôde ser removido." }
+    }
 }
 $stopwatch.Stop()
 
@@ -533,6 +550,13 @@ if ($ReportPath) {
         migrationCount = $migrationFiles.Count
         backupVerified = $true
         restoreEnvironment = 'separate-container-read-only-volume'
+        artifactStorage = [ordered]@{
+            mode = if ($temporaryVolume) { 'temporary-volume' } else { 'preprovisioned-volume' }
+            driver = $driver
+            directory = $runId
+            retention = if ($temporaryVolume) { 'temporary' } else { 'operator-managed' }
+            physicalIndependence = 'not-verified'
+        }
         target = $verified.target
         source = $verified.source
         restored = $verified.restored

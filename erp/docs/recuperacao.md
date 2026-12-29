@@ -54,6 +54,14 @@ Uma segunda ordem sintética conclui a produção de duas unidades, consome trê
 
 O backup e o WAL permanecem no volume local após o encerramento do contêiner de origem. O contêiner de recuperação monta esse volume em modo somente leitura, verifica o manifesto e os arquivos com `pg_verifybackup` e restaura uma cópia até o marcador. A conferência de compras, estoque, razão e fabricação usa os estados coletados nas duas fases. O volume é descartado ao término. A validação para produção exige armazenamento independente do WAL e do backup, retenção definida e testes com volume representativo, fluxos da aplicação e integrações. [Verificação de backup físico no PostgreSQL 17](https://www.postgresql.org/docs/17/app-pgverifybackup.html)
 
+Para verificar a recuperação a partir de armazenamento provisionado para o piloto, informe em `-ArtifactVolume` o nome de um volume já configurado no Docker e gravável pelo usuário `postgres` da imagem. Escolha um volume dedicado ao ensaio, com retenção e controle de acesso definidos. O script cria um diretório exclusivo por execução, monta o volume em modo somente leitura na recuperação e mantém os artefatos para inspeção, inclusive após uma falha. A remoção dos artefatos segue a política do operador.
+
+```powershell
+pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -ArtifactVolume erp-pitr-piloto -SyntheticProductCount 25000 -ReportPath ./pitr-piloto.json
+```
+
+O objeto `artifactStorage` do JSON identifica o modo de armazenamento, o driver, o diretório e a retenção. `physicalIndependence` permanece `not-verified`. A equipe de infraestrutura deve confirmar e documentar o domínio de falha e a disponibilidade do armazenamento separado ao simular a perda da origem.
+
 A CI do ERP repete o ensaio com 25.000 produtos sintéticos em um trabalho próprio para mudanças que acionam o workflow. A execução registra a quantidade de migrações, o ponto de restauração, o segmento WAL e os estados conferidos no log. A execução aprovada publica o JSON no artefato `erp-pitr`, com retenção de 30 dias. Qualquer divergência ou ausência do relatório reprova o trabalho de recuperação.
 
 O comando local usa 1.000 produtos sintéticos por padrão em uma empresa separada. Use `-SyntheticProductCount` entre 0 e 100.000. O valor `0` executa apenas os cenários funcionais. Cada produto recebe uma posição e um movimento no backup. Um segundo movimento entra no WAL antes do ponto de restauração e um terceiro depois. O script exige três movimentos por produto e saldo de duas unidades na origem, e dois movimentos e saldo de três unidades por produto na recuperação. Também verifica a consistência entre o saldo e os movimentos de cada posição.

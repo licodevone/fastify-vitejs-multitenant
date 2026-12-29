@@ -49,6 +49,8 @@ Envie `limit` de 1 a 100 para obter `filteredCount`, a contagem de todo o recort
 
 `GET /api/rollout/waves/:id/rehearsals/:rehearsalId/comparison` compara um ensaio com o registro imediatamente anterior na mesma autorização, por data de criação e identificador. Mostra os resultados e decisões dos dois ensaios, as referências de backup e restauração que mudaram e a variação exata, em texto, das contagens e dos tempos. `previous` e `variation` são nulos para o primeiro ensaio. As diferenças comparam as medições declaradas em cada registro. O painel oferece a consulta por ensaio e o mesmo arquivo JSON com `download=1`.
 
+Na consulta histórica, a comparação e o download conservam `asOf=AAAA-MM-DD` e incluem somente ensaios e pareceres disponíveis até o fim do dia UTC. Uma consulta direta a um ensaio registrado depois do corte retorna 404.
+
 ## Janela de corte e registro de comunicação
 
 Após a autorização interna, o planejamento registra início, término, público e referência da comunicação feita à operação. As datas aceitam ISO 8601 com fuso explícito e são armazenadas como instantes. A comunicação deve ocorrer até o início da janela e até o momento do registro. A aplicação documenta a comunicação declarada pelo operador. A equipe realiza a comunicação por seus canais operacionais.

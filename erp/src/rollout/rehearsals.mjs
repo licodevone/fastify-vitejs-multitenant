@@ -59,6 +59,12 @@ function waveNotFound() {
   fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 }
 
+function validateRehearsalCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_ROLLOUT_REHEARSAL_CUTOFF');
+  }
+}
+
 async function lockCutover(client, params) {
   const { rows: [wave] } = await client.query(`SELECT id, status, created_by AS "createdBy" FROM erp_rollout_wave
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, params);
@@ -84,9 +90,7 @@ export async function listCutoverRehearsals(db, actor, waveId, {
   status, outcome, reference, failureCause, diagnosis, asOf, limit, cursor,
 } = {}) {
   const params = scope(actor, waveId);
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_ROLLOUT_REHEARSAL_CUTOFF');
-  }
+  validateRehearsalCutoff(asOf);
   if ((status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))
       || (outcome !== undefined && !['WITHIN_TARGET', 'OUTSIDE_TARGET'].includes(outcome))
       || (failureCause !== undefined && !['BOTH', 'COUNT_MISMATCH', 'TIME_EXCEEDED'].includes(failureCause))
@@ -152,12 +156,17 @@ export async function exportCutoverRehearsals(db, actor, waveId, filters) {
   return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...registry };
 }
 
-export async function compareCutoverRehearsal(db, actor, waveId, rehearsalId) {
-  const params = [...scope(actor, waveId), identifier(rehearsalId)];
-  const { rows } = await db.query(`SELECT ${fields}
-    FROM erp_rollout_wave wave
+export async function compareCutoverRehearsal(db, actor, waveId, rehearsalId, { asOf } = {}) {
+  const params = [...scope(actor, waveId), identifier(rehearsalId), asOf ?? null];
+  validateRehearsalCutoff(asOf);
+  const { rows } = await db.query(`WITH cutoff AS (
+      SELECT (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ) SELECT ${fields}
+    FROM erp_rollout_wave wave CROSS JOIN cutoff
     LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+      AND (ends_at IS NULL OR cutover.authorized_at < ends_at)
     LEFT JOIN erp_rollout_cutover_rehearsal selected ON selected.cutover_id = cutover.id AND selected.id = $4
+      AND (ends_at IS NULL OR selected.created_at < ends_at)
     LEFT JOIN LATERAL (
       SELECT candidate.* FROM erp_rollout_cutover_rehearsal candidate
       WHERE candidate.cutover_id = cutover.id
@@ -165,6 +174,7 @@ export async function compareCutoverRehearsal(db, actor, waveId, rehearsalId) {
       ORDER BY candidate.created_at DESC, candidate.id DESC LIMIT 2
     ) evidence ON true
     LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
+      AND (ends_at IS NULL OR review.reviewed_at < ends_at)
     WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
     ORDER BY evidence.created_at DESC, evidence.id DESC`, params);
   if (!rows.length) waveNotFound();
@@ -174,7 +184,7 @@ export async function compareCutoverRehearsal(db, actor, waveId, rehearsalId) {
     .map(field => ({ field, before: previous[field], after: current[field] })) : [];
   const variation = previous ? Object.fromEntries(['baselineCount', 'restoredCount', 'targetMinutes', 'elapsedMinutes']
     .map(field => [field, String(BigInt(current[field]) - BigInt(previous[field]))])) : null;
-  return { schemaVersion: 1, waveId: waveId.toLowerCase(), current, previous, variation, references };
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...(asOf === undefined ? {} : { asOf }), current, previous, variation, references };
 }
 
 export async function createCutoverRehearsal(client, actor, waveId, payload) {

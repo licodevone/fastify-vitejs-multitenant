@@ -7978,6 +7978,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const rehearsalComparisonFile = await app.inject({ url: `${rehearsalComparisonPath}?download=1`, headers: { cookie: rolloutPlanner } });
   assert.equal(rehearsalComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-ensaios-corte-retorno.json"');
   assert.deepEqual(rehearsalComparisonFile.json(), rehearsalComparison);
+  const rehearsalComparisonDay = confirmedRehearsal.json().rehearsal.reviewedAt.slice(0, 10);
+  const historicRehearsalComparison = await get(`${rehearsalComparisonPath}?asOf=${rehearsalComparisonDay}`, rolloutPlanner);
+  assert.deepEqual(historicRehearsalComparison, { ...rehearsalComparison, asOf: rehearsalComparisonDay });
+  assert.deepEqual(await get(`${rehearsalComparisonPath}?asOf=${rehearsalComparisonDay}&download=1`, rolloutPlanner), historicRehearsalComparison);
+  await get(`${rehearsalComparisonPath}?asOf=2000-01-01`, rolloutPlanner, 404);
   const rehearsalRegistry = await get(rehearsalPath, rolloutPlanner);
   assert.equal(rehearsalRegistry.rehearsals[0].restoredCount, '9007199254740993');
   const rehearsalExportPath = `${rehearsalPath}/export`;
@@ -12048,6 +12053,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rejectedNfeReview.statusCode, 201, rejectedNfeReview.payload);
   assert.equal(rejectedNfeReview.json().verification, 'unverified');
   assert.equal(rejectedNfeReview.json().review.decision, 'reject');
+  const chosenNfeTestQuery = `?testId=${passedInternalNfe.id}&asOf=${rejectedNfeReview.json().review.reviewedAt.slice(0, 10)}`;
+  const chosenNfeTest = await get(`${internalNfeTestsPath}${chosenNfeTestQuery}`, accounts);
+  assert.deepEqual(chosenNfeTest.records.map(row => row.id), [passedInternalNfe.id]);
+  assert.deepEqual(chosenNfeTest.records[0].review, rejectedNfeReview.json().review);
+  assert.deepEqual(await get(`${internalNfeTestsPath}${chosenNfeTestQuery}&download=1`, accounts), chosenNfeTest);
   assert.deepEqual((await get(`${nfeHomologationDossierPath}?download=1`, accounts)).internalTest.review, rejectedNfeReview.json().review);
   assert.equal((await get(`${internalNfeTestsPath}?outcome=PASSED`, accounts)).records[0].review.decision, 'reject');
   const failedNfeHistoryPath = `${internalNfeTestsPath}?outcome=FAILED`;

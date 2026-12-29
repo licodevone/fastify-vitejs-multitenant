@@ -514,6 +514,19 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(historicalDocumentTests.records.map(row => [row.id, row.review]), [[historicalTestId, undefined]]);
     assert.deepEqual(historicalDocumentTests.outcomeSummary, { passed: '1', failed: '0' });
     assert.deepEqual(historicalDocumentTests.filters, { asOf: '2001-01-01', reviewStatus: 'UNREVIEWED' });
+    const selectedTest = { testId: historicalTestId.toUpperCase(), asOf: '2001-01-01' };
+    const selectedEvidence = await listIncomingNfeInternalTests(db, actor, declared.id, selectedTest);
+    assert.deepEqual(selectedEvidence.records, historicalDocumentTests.records);
+    assert.deepEqual(selectedEvidence.filters, { testId: historicalTestId, asOf: '2001-01-01' });
+    assert.equal(selectedEvidence.verification, 'unverified');
+    assert.equal(selectedEvidence.nextCursor, null);
+    const reviewedEvidence = await listIncomingNfeInternalTests(db, actor, declared.id, { ...selectedTest, asOf: '2001-01-02' });
+    assert.deepEqual(reviewedEvidence.records[0].review, { decision: 'confirm', reason: 'Teste de corte UTC',
+      reviewedBy: reviewer.id, reviewedAt: '2001-01-02T00:00:00+00:00' });
+    assert.deepEqual((await listIncomingNfeInternalTests(db, actor, declared.id, { ...selectedTest, testId: nextDayTestId })).records, []);
+    assert.deepEqual((await listIncomingNfeInternalTests(db, actor, declared.id, { testId: stored.id })).records, []);
+    await assert.rejects(listIncomingNfeInternalTests(db, other, declared.id, selectedTest), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(listIncomingNfeInternalTests(null, actor, declared.id, { testId: 'bad' }), { code: 'INVALID_ID' });
     const reviewedDocumentTests = await listIncomingNfeInternalTests(db, actor, declared.id, {
       ...reviewDates, asOf: '2001-01-02', reviewStatus: 'CONFIRMED',
     });

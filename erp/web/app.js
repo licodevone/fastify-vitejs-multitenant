@@ -7521,13 +7521,20 @@ function incomingNfeInternalTestTrail() {
       const showWait = filteredPendingReviewCount !== undefined;
       if (showWait) output.append(element("p", `${filteredPendingReviewCount} ensaio(s) sem parecer com pelo menos ${selection.minPendingReviewHours} hora(s) no recorte.`));
       output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Parecer", "Data do parecer",
-        ...(showWait ? ["Horas completas de espera"] : []), "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
+        ...(showWait ? ["Horas completas de espera"] : []), "Revisão da compra", "Registrado em", "Autor", "Evidência"],
         entries.map(row => {
+          const downloadQuery = new URLSearchParams({ testId: row.id, download: "1", ...(selection.asOf ? { asOf: selection.asOf } : {}) });
+          const evidence = element("a", "Baixar evidência do ensaio");
+          const documentPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}`;
+          evidence.href = `${documentPath}/internal-tests?${downloadQuery}`;
+          evidence.setAttribute("aria-label", `Baixar evidência do ensaio ${row.reference} em JSON`);
           const docket = element("a", "Baixar dossiê atual");
-          docket.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/homologation-dossier?detail=1&download=1`;
+          docket.href = `${documentPath}/homologation-dossier?detail=1&download=1`;
           docket.setAttribute("aria-label", `Baixar dossiê atual da pré-entrada ${row.documentId}`);
+          const downloads = element("div", undefined, "filter");
+          downloads.append(evidence, docket);
           return [row.reference, results[row.outcome], reviews[row.reviewStatus], row.reviewedAt ? activityDate(row.reviewedAt) : "—",
-            ...(showWait ? [row.pendingReviewHours] : []), row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, docket];
+            ...(showWait ? [row.pendingReviewHours] : []), row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, downloads];
         })) : element("p", "Nenhum ensaio corresponde aos filtros."), download);
       if (cursor) output.append(button("Primeira página", () => void load(filters)));
       if (nextCursor) output.append(button("Próxima página", () => void load(filters, nextCursor)));

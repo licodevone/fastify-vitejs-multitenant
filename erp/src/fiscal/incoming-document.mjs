@@ -266,10 +266,11 @@ function validateInternalTestReviewSelection({ reviewStatus, reviewedFrom, revie
 }
 
 export async function listIncomingNfeInternalTests(db, actor, id, {
-  cursor, outcome, recordedFrom, recordedTo, reviewStatus, reviewedFrom, reviewedTo, asOf,
+  cursor, outcome, recordedFrom, recordedTo, reviewStatus, reviewedFrom, reviewedTo, asOf, testId,
 } = {}) {
   requireRole(actor);
   checkId(id);
+  if (testId !== undefined) checkId(testId);
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para o histórico de ensaios.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
   }
@@ -281,7 +282,8 @@ export async function listIncomingNfeInternalTests(db, actor, id, {
     fail(400, 'Informe um intervalo válido para as datas de registro em UTC.', 'INVALID_NFE_INTERNAL_TEST_DATE_FILTER');
   }
   validateInternalTestReviewSelection({ reviewStatus, reviewedFrom, reviewedTo, asOf });
-  const filters = Object.fromEntries(Object.entries({ outcome, recordedFrom, recordedTo, reviewStatus, reviewedFrom, reviewedTo, asOf })
+  const filters = Object.fromEntries(Object.entries({ outcome, recordedFrom, recordedTo, reviewStatus, reviewedFrom, reviewedTo, asOf,
+    testId: testId?.toLowerCase() })
     .filter(([, value]) => value !== undefined));
   const { rows } = await db.query(`WITH document AS (
       SELECT id FROM erp_incoming_nfe WHERE id = $1 AND company_id = $2 AND branch_id = $3
@@ -295,6 +297,7 @@ export async function listIncomingNfeInternalTests(db, actor, id, {
       LEFT JOIN erp_incoming_nfe_internal_test_review review ON review.test_id = test.id
         AND (ends_at IS NULL OR review.reviewed_at < ends_at)
       WHERE document_id = (SELECT id FROM document)
+        AND ($14::uuid IS NULL OR test.id = $14)
         AND (ends_at IS NULL OR recorded_at < ends_at)
         AND ($7::date IS NULL OR recorded_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
         AND ($8::date IS NULL OR recorded_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
@@ -318,7 +321,7 @@ export async function listIncomingNfeInternalTests(db, actor, id, {
     FROM document LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
   [id, actor.companyId, actor.branchId, cursor ?? null, internalTestLimit + 1, outcome ?? null,
     recordedFrom ?? null, recordedTo ?? null, Object.keys(filters).length > 0, reviewStatus ?? null,
-    reviewedFrom ?? null, reviewedTo ?? null, asOf ?? null]);
+    reviewedFrom ?? null, reviewedTo ?? null, asOf ?? null, filters.testId ?? null]);
   if (!rows.length) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
   const [{ documentId, cursorFound, outcomeSummary }] = rows;
   if (!cursorFound) fail(400, 'Use um cursor do recorte do histórico desta pré-entrada.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');

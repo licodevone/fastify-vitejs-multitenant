@@ -822,11 +822,26 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
       const nextDay = await listCutoverRehearsals(historyClient, planner, id, { asOf: '2099-05-01', limit: 2 });
       assert.deepEqual(nextDay.rehearsals.map(row => [row.id, row.status]), [[nextDayId, 'PENDING'], [historicalId, 'CONFIRMED']]);
+      const historicComparison = await compareCutoverRehearsal(historyClient, planner, id, historicalId, historicalSelection);
+      assert.equal(historicComparison.asOf, historicalSelection.asOf);
+      assert.deepEqual(historicComparison.current, historical.rehearsals[0]);
+      assert.equal(historicComparison.previous.id, passed.id);
+      assert.equal(historicComparison.previous.status, 'CONFIRMED');
+      assert.equal(historicComparison.variation.baselineCount, String(1n - BigInt(passed.baselineCount)));
+      const nextComparison = await compareCutoverRehearsal(historyClient, planner, id, nextDayId, { asOf: '2099-05-01' });
+      assert.deepEqual(nextComparison.current, nextDay.rehearsals[0]);
+      assert.deepEqual(nextComparison.previous, nextDay.rehearsals[1]);
+      await assert.rejects(compareCutoverRehearsal(historyClient, planner, id, nextDayId, historicalSelection),
+        { code: 'ROLLOUT_REHEARSAL_NOT_FOUND' });
+      await assert.rejects(compareCutoverRehearsal(historyClient, other, id, historicalId, historicalSelection),
+        { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     } finally {
       await historyClient.query('ROLLBACK');
       historyClient.release();
     }
     await assert.rejects(listCutoverRehearsals(null, planner, id, { asOf: '2099-04-31' }),
+      { code: 'INVALID_ROLLOUT_REHEARSAL_CUTOFF' });
+    await assert.rejects(compareCutoverRehearsal(null, planner, id, historicalId, { asOf: '2099-04-31' }),
       { code: 'INVALID_ROLLOUT_REHEARSAL_CUTOFF' });
     await assert.rejects(listCutoverRehearsals(db, planner, id, { cursor: randomUUID() }), { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
     await assert.rejects(listCutoverRehearsals(null, planner, id, { limit: 101 }), { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });

@@ -625,7 +625,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   app.get(`${rehearsalPath}/:rehearsalId/comparison`, async (request, reply) => {
     const { id, rehearsalId } = request.params;
-    const report = await compareCutoverRehearsal(pool, requireActor(request), id, rehearsalId);
+    const report = await compareCutoverRehearsal(pool, requireActor(request), id, rehearsalId, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-ensaios-corte-retorno.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
