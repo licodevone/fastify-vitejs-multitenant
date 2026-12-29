@@ -90,6 +90,8 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     const review = (reviewActor, id, decision) => transaction(db, client => reviewCrossBorderEvidence(
       client, reviewActor, id, { decision, reason: 'Conferência concluída' },
     ));
+    const reviewOptions = async (actor, id) => (await compareCrossBorderEvidence(db, actor, id, { reviewActions: '1' })).reviewActions;
+    const option = (blocker = null) => ({ allowed: blocker === null, blocker });
 
     const record = await draft(payload);
     assert.equal(record.status, 'DRAFT');
@@ -100,6 +102,13 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     });
     assert.equal((await compareCrossBorderEvidence(db, creator, record.id)).canApprove, false);
     assert.equal((await compareCrossBorderEvidence(db, { ...reviewer, id: creator.id }, record.id)).canApprove, false);
+    assert.deepEqual(await reviewOptions(reviewer, record.id), { approve: option(), return: option() });
+    const roleBlocked = option('CROSS_BORDER_EVIDENCE_ACCESS_DENIED');
+    assert.deepEqual(await reviewOptions(creator, record.id), { approve: roleBlocked, return: roleBlocked });
+    const authorBlocked = option('CROSS_BORDER_EVIDENCE_SEGREGATION');
+    assert.deepEqual(await reviewOptions({ ...reviewer, id: creator.id }, record.id), { approve: authorBlocked, return: authorBlocked });
+    await assert.rejects(compareCrossBorderEvidence(db, reviewer, record.id, { reviewActions: '0' }),
+      { code: 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_ACTIONS' });
     await assert.rejects(compareCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, record.id),
       { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
     await assert.rejects(compareCrossBorderEvidence(db, { ...reviewer, role: 'warehouse' }, record.id),
@@ -119,9 +128,12 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     assert.equal(exported.kind, 'INTERNAL_BR_PT_REVIEW_EVIDENCE');
     assert.equal(exported.formatVersion, 1);
     assert.equal(exported.record.status, 'APPROVED');
+    const reviewed = option('CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED');
+    assert.deepEqual(await reviewOptions(reviewer, record.id), { approve: reviewed, return: reviewed });
     await assert.rejects(db.query('DELETE FROM erp_cross_border_evidence_review WHERE evidence_id = $1', [record.id]), { code: 'P0001' });
 
     const incomplete = await draft({ ...payload, businessDate: '2026-12-18' });
+    assert.deepEqual(await reviewOptions(reviewer, incomplete.id), { approve: option('CROSS_BORDER_EVIDENCE_NOT_READY'), return: option() });
     await assert.rejects(review(reviewer, incomplete.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_NOT_READY' });
     assert.equal((await review(reviewer, incomplete.id, 'return')).status, 'RETURNED');
     const stale = await draft(payload);
@@ -132,6 +144,7 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       currentReady: false, currentIssues: ['PARTNER_VERSION_CHANGED'], changedSections: ['PARTNER', 'CHECKS'], canApprove: false,
     });
     assert.ok(!JSON.stringify(comparison).includes('Parceiro português'));
+    assert.deepEqual(await reviewOptions(reviewer, stale.id), { approve: option('CROSS_BORDER_EVIDENCE_STALE'), return: option() });
     await db.query(`UPDATE erp_sales_order SET snapshot = jsonb_set(snapshot, '{totalMinor}', to_jsonb($2::numeric))
       WHERE id = $1`, [payload.sourceId, '9007199254740996']);
     const detailed = await compareCrossBorderEvidence(db, reviewer, stale.id, { details: true });
@@ -322,11 +335,14 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
         const historicalDossier = await getCrossBorderEvidence(client, reviewer, draft.id, { asOf: historicalSelection.asOf });
         assert.deepEqual([historicalDossier.status, historicalDossier.reviewReason, historicalDossier.asOf], ['DRAFT', null, '2000-01-02']);
         assert.deepEqual(historicalDossier.snapshot, draft.snapshot);
-        const historicalComparison = await compareCrossBorderEvidence(client, reviewer, draft.id, { asOf: '2000-01-02', details: true });
+        const historicalComparison = await compareCrossBorderEvidence(client, reviewer, draft.id,
+          { asOf: '2000-01-02', details: true, reviewActions: '1' });
         assert.equal(historicalComparison.reviewStatus, 'DRAFT');
         assert.equal(historicalComparison.asOf, '2000-01-02');
         assert.equal(historicalComparison.sourceBasis, 'CURRENT');
         assert.equal(historicalComparison.canApprove, false);
+        const historicalBlock = option('CROSS_BORDER_EVIDENCE_HISTORICAL_REVIEW');
+        assert.deepEqual(historicalComparison.reviewActions, { approve: historicalBlock, return: historicalBlock });
         assert.equal((await compareCrossBorderEvidence(client, reviewer, draft.id, { asOf: '2000-01-03' })).reviewStatus, 'APPROVED');
         await assert.rejects(compareCrossBorderEvidence(client, reviewer, draft.id, { asOf: '1999-12-31' }),
           { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });

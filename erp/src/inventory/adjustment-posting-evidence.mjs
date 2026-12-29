@@ -110,14 +110,37 @@ export async function inspectInventoryAdjustmentAccountingCycle(client, actor, c
     amountComparison: compareCycleAmounts(cycleAccountAmounts(trail.map(stage => stage.expected)), actualAmounts) };
 }
 
-export async function inspectInventoryAdjustmentValuationReadiness(client, actor, countId) {
+function canRecordValuation(actor) {
+  return actor?.role === 'controller' && Boolean(actor.id);
+}
+
+function officialValuationBlocker(actor, readiness, evidenceId) {
+  if (!canRecordValuation(actor)) return 'INVENTORY_OFFICIAL_VALUATION_ACCESS_DENIED';
+  if (readiness.valuation) return 'INVENTORY_OFFICIAL_VALUATION_EXISTS';
+  if (readiness.status !== 'EVIDENCE_COMPLETE' || readiness.approval.id !== evidenceId) return 'INVENTORY_OFFICIAL_VALUATION_NOT_READY';
+  if (readiness.approval.reviewedBy === actor.id) return 'INVENTORY_OFFICIAL_VALUATION_SEGREGATION';
+  return null;
+}
+
+function includeValuationAction(report, actor, selected) {
+  if (!selected) return report;
+  const blocker = officialValuationBlocker(actor, report, report.approval?.id);
+  return { ...report, valuationAction: { allowed: blocker === null, blocker } };
+}
+
+export async function inspectInventoryAdjustmentValuationReadiness(client, actor, countId, { valuationAction } = {}) {
+  if (valuationAction !== undefined && valuationAction !== '1') {
+    validateInventoryAdjustmentScope(actor, countId);
+    fail(400, 'Use valuationAction=1 para consultar a opção de registrar valoração.', 'INVALID_INVENTORY_OFFICIAL_VALUATION_ACTION');
+  }
   const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
   const report = {
     schemaVersion: 1, countId: current.countId, sku: current.sku, quantityDelta: current.quantityDelta,
     period: current.period, officialValuation: current.officialValuation,
   };
   if (current.status === 'NOT_REQUIRED') {
-    return { ...report, status: 'NOT_REQUIRED', blockers: [], basis: null, reconciliationId: null, approval: null };
+    return includeValuationAction({ ...report, status: 'NOT_REQUIRED', blockers: [], basis: null, reconciliationId: null, approval: null },
+      actor, valuationAction === '1');
   }
 
   const { rows: [approved] } = await client.query(`SELECT evidence.id, evidence.report,
@@ -139,11 +162,11 @@ export async function inspectInventoryAdjustmentValuationReadiness(client, actor
   const approval = approved ? { id: approved.id, reviewedBy: approved.reviewedBy, reviewedAt: approved.reviewedAt, changedFields } : null;
   const valuation = await readRecordedValuation(client, current.countId);
   const posting = valuation && await readInventoryAdjustmentPosting(client, current.countId);
-  return { ...report, status: blockers.length ? 'BLOCKED' : 'EVIDENCE_COMPLETE', blockers, basis,
+  return includeValuationAction({ ...report, status: blockers.length ? 'BLOCKED' : 'EVIDENCE_COMPLETE', blockers, basis,
     reconciliationId: current.reconciliation?.id ?? null, approval,
     ...(valuation ? { officialValuation: 'RECORDED', valuation: { ...valuation,
       validity: !blockers.length && valuation.evidenceId === approved?.id ? 'CURRENT' : 'OUTDATED' } } : {}),
-    ...(posting ? { posting } : {}) };
+    ...(posting ? { posting } : {}) }, actor, valuationAction === '1');
 }
 
 async function readInventoryAdjustmentPosting(client, countId) {
@@ -305,7 +328,7 @@ async function readRecordedValuation(client, countId) {
 }
 
 export async function recordInventoryAdjustmentOfficialValuation(client, actor, countId, { evidenceId, reason } = {}) {
-  if (actor?.role !== 'controller' || !actor.id) {
+  if (!canRecordValuation(actor)) {
     fail(403, 'Somente a controladoria pode registrar a valoração oficial do ajuste.', 'INVENTORY_OFFICIAL_VALUATION_ACCESS_DENIED');
   }
   const justification = requiredReason(reason);
@@ -313,12 +336,15 @@ export async function recordInventoryAdjustmentOfficialValuation(client, actor, 
     fail(400, 'Informe a minuta aprovada usada na valoração.', 'INVALID_INVENTORY_OFFICIAL_VALUATION_EVIDENCE');
   }
   const readiness = await inspectInventoryAdjustmentValuationReadiness(client, actor, countId);
-  if (readiness.valuation) fail(409, 'O ajuste já tem valoração oficial registrada.', 'INVENTORY_OFFICIAL_VALUATION_EXISTS');
-  if (readiness.status !== 'EVIDENCE_COMPLETE' || readiness.approval.id !== evidenceId.toLowerCase()) {
-    fail(409, 'A valoração exige a última minuta aprovada e vigente.', 'INVENTORY_OFFICIAL_VALUATION_NOT_READY');
+  const blocker = officialValuationBlocker(actor, readiness, evidenceId.toLowerCase());
+  if (blocker === 'INVENTORY_OFFICIAL_VALUATION_EXISTS') {
+    fail(409, 'O ajuste já tem valoração oficial registrada.', blocker);
   }
-  if (readiness.approval.reviewedBy === actor.id) {
-    fail(403, 'O registro exige autoria distinta de quem aprovou a minuta.', 'INVENTORY_OFFICIAL_VALUATION_SEGREGATION');
+  if (blocker === 'INVENTORY_OFFICIAL_VALUATION_NOT_READY') {
+    fail(409, 'A valoração exige a última minuta aprovada e vigente.', blocker);
+  }
+  if (blocker === 'INVENTORY_OFFICIAL_VALUATION_SEGREGATION') {
+    fail(403, 'O registro exige autoria distinta de quem aprovou a minuta.', blocker);
   }
   const { rows: [{ status } = {}] } = await client.query(`SELECT status FROM erp_accounting_period
     WHERE company_id = $1 AND period = $2 FOR SHARE`, [actor.companyId, `${readiness.period}-01`]);

@@ -65,11 +65,22 @@ function validateRehearsalCutoff(asOf) {
   }
 }
 
+const activeWave = status => ['IN_PROGRESS', 'PAUSED'].includes(status);
+
+function rehearsalReviewBlocker(actor, wave, rehearsal, decision) {
+  if (actor.role !== 'rollout_approver') return 'ROLLOUT_REHEARSAL_ACCESS_DENIED';
+  if (!activeWave(wave.status)) return 'ROLLOUT_REHEARSAL_WAVE_STATE';
+  if (rehearsal.createdBy === actor.id || wave.createdBy === actor.id) return 'ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED';
+  if (rehearsal.status !== 'PENDING') return 'ROLLOUT_REHEARSAL_ALREADY_REVIEWED';
+  if (decision === 'confirm' && !rehearsal.restoredWithinTarget) return 'ROLLOUT_REHEARSAL_TARGET_NOT_MET';
+  return null;
+}
+
 async function lockCutover(client, params) {
   const { rows: [wave] } = await client.query(`SELECT id, status, created_by AS "createdBy" FROM erp_rollout_wave
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, params);
   if (!wave) waveNotFound();
-  if (!['IN_PROGRESS', 'PAUSED'].includes(wave.status)) {
+  if (!activeWave(wave.status)) {
     fail(409, 'A onda deve estar em andamento ou pausada para registrar ou revisar um ensaio.', 'ROLLOUT_REHEARSAL_WAVE_STATE');
   }
   const { rows: [cutover] } = await client.query('SELECT id FROM erp_rollout_parallel_cutover WHERE wave_id = $1', [wave.id]);
@@ -87,10 +98,13 @@ async function getRehearsal(client, cutoverId, id) {
 }
 
 export async function listCutoverRehearsals(db, actor, waveId, {
-  status, outcome, reference, failureCause, diagnosis, asOf, limit, cursor,
+  status, outcome, reference, failureCause, diagnosis, reviewActions, asOf, limit, cursor,
 } = {}) {
   const params = scope(actor, waveId);
   validateRehearsalCutoff(asOf);
+  if (reviewActions !== undefined && reviewActions !== '1') {
+    fail(400, 'Use reviewActions=1 para detalhar as opções de revisão dos ensaios.', 'INVALID_ROLLOUT_REHEARSAL_REVIEW_ACTIONS');
+  }
   if ((status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))
       || (outcome !== undefined && !['WITHIN_TARGET', 'OUTSIDE_TARGET'].includes(outcome))
       || (failureCause !== undefined && !['BOTH', 'COUNT_MISMATCH', 'TIME_EXCEEDED'].includes(failureCause))
@@ -107,7 +121,7 @@ export async function listCutoverRehearsals(db, actor, waveId, {
   const { rows } = await db.query(`WITH cutoff AS (
       SELECT (($11::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), scoped AS (
-      SELECT cutover.id, ends_at FROM erp_rollout_wave wave CROSS JOIN cutoff
+      SELECT cutover.id, ends_at, wave.status AS "waveStatus", wave.created_by AS "waveCreatedBy" FROM erp_rollout_wave wave CROSS JOIN cutoff
       LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
         AND (ends_at IS NULL OR cutover.authorized_at < ends_at)
       WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
@@ -129,7 +143,7 @@ export async function listCutoverRehearsals(db, actor, waveId, {
     ), page AS (
       SELECT * FROM filtered WHERE $8::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
       ORDER BY "createdAt" DESC, id DESC LIMIT $4
-    ) SELECT page.*, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+    ) SELECT page.*, scoped."waveStatus", scoped."waveCreatedBy", ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       CASE WHEN $9::boolean THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount"
     FROM scoped LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
     ...params, size + 1, status ?? null, outcome === undefined ? null : outcome === 'WITHIN_TARGET', exactReference ?? null,
@@ -137,15 +151,21 @@ export async function listCutoverRehearsals(db, actor, waveId, {
   ]);
   if (!rows.length) waveNotFound();
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio desta onda.', 'INVALID_ROLLOUT_REHEARSAL_PAGE');
-  const rehearsals = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, recoveryCause, ...row }) => ({
-    ...row,
-    ...(diagnosis === '1' || failureCause !== undefined ? { diagnosis: {
+  const rehearsals = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, recoveryCause, waveStatus, waveCreatedBy, ...row }) => {
+    const report = { ...row };
+    if (diagnosis === '1' || failureCause !== undefined) report.diagnosis = {
       failureCause: recoveryCause, countDelta: String(BigInt(row.restoredCount) - BigInt(row.baselineCount)),
       minutesDelta: row.elapsedMinutes - row.targetMinutes,
-    } } : {}),
-  })) : [];
+    };
+    if (reviewActions === '1') report.reviewActions = Object.fromEntries(['confirm', 'return'].map(decision => {
+      const blocker = asOf ? 'ROLLOUT_REHEARSAL_HISTORICAL_READ_ONLY'
+        : rehearsalReviewBlocker(actor, { status: waveStatus, createdBy: waveCreatedBy }, row, decision);
+      return [decision, { allowed: blocker === null, blocker }];
+    }));
+    return report;
+  }) : [];
   const truncated = rows.length > size;
-  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, failureCause, diagnosis, asOf, cursor: after,
+  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, failureCause, diagnosis, reviewActions, asOf, cursor: after,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     rehearsals, truncated, ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? rehearsals.at(-1).id : null } : {}) };
@@ -220,11 +240,12 @@ export async function reviewCutoverRehearsal(client, actor, waveId, rehearsalId,
   const wave = await lockCutover(client, params);
   const rehearsal = await getRehearsal(client, wave.cutoverId, id);
   if (!rehearsal) fail(404, 'Ensaio de implantação não encontrado nesta onda.', 'ROLLOUT_REHEARSAL_NOT_FOUND');
-  if (rehearsal.createdBy === actor.id || wave.createdBy === actor.id) {
+  const blocker = rehearsalReviewBlocker(actor, wave, rehearsal, decision);
+  if (blocker === 'ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED') {
     fail(403, 'O ensaio exige revisão independente.', 'ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED');
   }
-  if (rehearsal.status !== 'PENDING') fail(409, 'O ensaio já foi revisado.', 'ROLLOUT_REHEARSAL_ALREADY_REVIEWED');
-  if (decision === 'confirm' && !rehearsal.restoredWithinTarget) {
+  if (blocker === 'ROLLOUT_REHEARSAL_ALREADY_REVIEWED') fail(409, 'O ensaio já foi revisado.', blocker);
+  if (blocker === 'ROLLOUT_REHEARSAL_TARGET_NOT_MET') {
     fail(409, 'A confirmação exige a restauração da contagem de referência dentro do prazo de recuperação.', 'ROLLOUT_REHEARSAL_TARGET_NOT_MET');
   }
   await client.query(`INSERT INTO erp_rollout_cutover_rehearsal_review (rehearsal_id, status, reason, reviewed_by)

@@ -703,6 +703,24 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(failed.status, 'PENDING');
     const pendingRehearsals = await listCutoverRehearsals(db, planner, id, { status: 'PENDING', outcome: 'OUTSIDE_TARGET' });
     assert.deepEqual(pendingRehearsals.rehearsals.map(item => item.id), [failed.id]);
+    const reviewOptions = { reference: failed.reference, reviewActions: '1' };
+    const possibleReviews = await listCutoverRehearsals(db, approver, id, reviewOptions);
+    const action = blocker => ({ allowed: blocker === null, blocker });
+    assert.deepEqual(possibleReviews.rehearsals[0].reviewActions, {
+      confirm: action('ROLLOUT_REHEARSAL_TARGET_NOT_MET'), return: action(null),
+    });
+    const exportReviewOptions = await exportCutoverRehearsals(db, approver, id, reviewOptions);
+    assert.deepEqual(exportReviewOptions, { schemaVersion: 1, waveId: id, ...possibleReviews });
+    const blockedReviews = async (actor, blocker, filters = reviewOptions) => {
+      const report = await listCutoverRehearsals(db, actor, id, filters);
+      assert.deepEqual(report.rehearsals[0].reviewActions, { confirm: action(blocker), return: action(blocker) });
+    };
+    await blockedReviews(planner, 'ROLLOUT_REHEARSAL_ACCESS_DENIED');
+    await blockedReviews({ ...approver, id: planner.id }, 'ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED');
+    await blockedReviews(approver, 'ROLLOUT_REHEARSAL_HISTORICAL_READ_ONLY',
+      { ...reviewOptions, asOf: new Date(failed.createdAt).toISOString().slice(0, 10) });
+    await assert.rejects(listCutoverRehearsals(null, planner, id, { reviewActions: '0' }),
+      { code: 'INVALID_ROLLOUT_REHEARSAL_REVIEW_ACTIONS' });
     const rehearsalSnapshot = await transaction(db, client => createEvidenceAttestation(client, planner, id,
       { reason: 'Guardar os resultados do ensaio antes da revisão' }), { consistentSnapshot: true });
     await transaction(db, client => reviewEvidenceAttestation(client, approver, id, rehearsalSnapshot.id,
@@ -714,6 +732,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(reviewRehearsal(failed.id), { code: 'ROLLOUT_REHEARSAL_TARGET_NOT_MET' });
     assert.equal((await reviewRehearsal(failed.id, 'return')).status, 'RETURNED');
+    await blockedReviews(approver, 'ROLLOUT_REHEARSAL_ALREADY_REVIEWED');
     const rehearsalDiff = (await compare(id, rehearsalSnapshot.id)).sectionChanges.find(section => section.section === 'REHEARSALS');
     assert.deepEqual(rehearsalDiff.changes[0].before.details, {
       baselineCount: failed.baselineCount, restoredCount: '9007199254740992', targetMinutes: failed.targetMinutes,

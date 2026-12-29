@@ -332,7 +332,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       inspectValuation.disabled = true;
       readinessOutput.textContent = 'Conferindo origem e aprovação…';
       try {
-        const report = await api(readinessUrl);
+        const selection = `${readinessUrl}?valuationAction=1`;
+        const report = await api(selection);
         const states = { NOT_REQUIRED: 'Sem ajuste a valorar', BLOCKED: 'Evidências com pendências',
           EVIDENCE_COMPLETE: 'Evidências conferidas para integração' };
         readinessOutput.replaceChildren(element('p', states[report.status]));
@@ -353,12 +354,20 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             `Valoração oficial registrada em ${activityDate(recordedAt)} por ${recordedBy}. ${label}.`),
           element('p', `Valor absoluto em unidades mínimas de ${postingDraft.currency} · ${postingDraft.amountMinor}`),
           element('p', reason), postingLinesTable(postingDraft.lines));
-        } else if (report.status === 'EVIDENCE_COMPLETE' && actor.role === 'controller' && actor.id !== report.approval.reviewedBy) {
+        } else if (report.valuationAction.allowed) {
           readinessOutput.append(button('Registrar valoração oficial', () => openOperationalForm('Registrar valoração oficial',
             `${path}/${encodeURIComponent(countId)}/official-valuation`,
             [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
             'A valoração usa os valores da minuta aprovada. A gestão contábil realiza o lançamento em uma etapa posterior.',
             { evidenceId: report.approval.id })));
+        } else if (report.status !== 'NOT_REQUIRED') {
+          const valuationBlockers = {
+            INVENTORY_OFFICIAL_VALUATION_ACCESS_DENIED: 'A controladoria registra a valoração oficial.',
+            INVENTORY_OFFICIAL_VALUATION_NOT_READY: 'A última minuta aprovada precisa estar vigente.',
+            INVENTORY_OFFICIAL_VALUATION_SEGREGATION: 'Outra pessoa da controladoria precisa registrar a valoração.',
+          };
+          const message = valuationBlockers[report.valuationAction.blocker];
+          if (message) readinessOutput.append(element('p', message));
         }
         if (report.posting) {
           const { ledgerEntryId, period, postedAt, postedBy, reason, reversal } = report.posting;
@@ -386,7 +395,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             { evidenceId: report.valuation.evidenceId })));
         }
         const download = element('a', 'Baixar evidências para integração em JSON', 'secondary');
-        download.href = `${readinessUrl}?download=1`;
+        download.href = `${selection}&download=1`;
         readinessOutput.append(download);
       } catch (error) { readinessOutput.textContent = error.message; }
       finally { inspectValuation.disabled = false; }

@@ -970,7 +970,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/stock/inventory-adjustments/:id/valuation-readiness', async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool,
-      client => inspectInventoryAdjustmentValuationReadiness(client, actor, request.params.id), { consistentSnapshot: true });
+      client => inspectInventoryAdjustmentValuationReadiness(client, actor, request.params.id, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="prontidao-integracao-valoracao.json"');
     }

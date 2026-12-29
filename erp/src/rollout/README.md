@@ -45,6 +45,8 @@ Use `asOf=AAAA-MM-DD` para consultar os ensaios registrados até o fim da data d
 
 `failureCause=COUNT_MISMATCH` seleciona ensaios com contagem divergente dentro do prazo. `TIME_EXCEEDED` seleciona contagens iguais com prazo excedido. `BOTH` exige os dois desvios. A seleção preserva o escopo e ocorre antes da paginação. Quando há filtro por causa ou `diagnosis=1`, cada ensaio inclui `diagnosis.failureCause` (nulo quando a meta foi atingida), `countDelta` (restaurado menos referência, em texto decimal exato) e `minutesDelta` (duração menos prazo).
 
+Use `reviewActions=1` para incluir a disponibilidade de confirmação e devolução por ensaio. Painel e JSON mostram o bloqueio específico do perfil autenticado conforme o estado da onda, a autoria, a revisão anterior ou a meta de recuperação. Na consulta histórica, as ações são somente para leitura. O comando revalida os critérios ao registrar o parecer.
+
 Envie `limit` de 1 a 100 para obter `filteredCount`, a contagem de todo o recorte. Quando `nextCursor` estiver preenchido, envie esse UUID em `cursor` com os mesmos filtros para avançar pela ordem decrescente de criação e UUID. O painel mantém a contagem do recorte e os filtros no JSON da página selecionada.
 
 `GET /api/rollout/waves/:id/rehearsals/:rehearsalId/comparison` compara um ensaio com o registro imediatamente anterior na mesma autorização, por data de criação e identificador. Mostra os resultados e decisões dos dois ensaios, as referências de backup e restauração que mudaram e a variação exata, em texto, das contagens e dos tempos. `previous` e `variation` são nulos para o primeiro ensaio. As diferenças comparam as medições declaradas em cada registro. O painel oferece a consulta por ensaio e o mesmo arquivo JSON com `download=1`.

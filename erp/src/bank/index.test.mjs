@@ -1873,6 +1873,16 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   const approve = (id, actor = controller) => transaction(db,
     client => reviewBankBalanceEvidence(client, actor, id, { decision: 'approve', reason: 'Extrato conferido' }));
   const ready = await create(payload);
+  const reviewActions = { reviewActions: '1' };
+  const allowed = { allowed: true, blocker: null };
+  const denied = blocker => ({ allowed: false, blocker });
+  const actionsFor = async (actor, id = ready.id) => (await compareBankBalanceEvidence(db, actor, id, reviewActions)).reviewActions;
+  assert.deepEqual(await actionsFor(controller), { approve: allowed, reject: allowed });
+  assert.deepEqual(await actionsFor(treasury), { approve: denied('BANK_STATEMENT_ACCESS_DENIED'), reject: denied('BANK_STATEMENT_ACCESS_DENIED') });
+  assert.deepEqual(await actionsFor({ ...controller, id: treasury.id }),
+    { approve: denied('BANK_BALANCE_EVIDENCE_SEGREGATION'), reject: denied('BANK_BALANCE_EVIDENCE_SEGREGATION') });
+  await assert.rejects(compareBankBalanceEvidence(db, controller, ready.id, { reviewActions: '0' }),
+    { code: 'INVALID_BANK_BALANCE_EVIDENCE_REVIEW_ACTIONS' });
   await assert.rejects(getBankBalanceEvidence(db, remote, ready.id), { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
   const detail = { approvalDetail: '1' };
   const readyComparison = await compareBankBalanceEvidence(db, controller, ready.id, detail);
@@ -1888,6 +1898,7 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   await assert.rejects(approve(ready.id, { ...controller, id: treasury.id }), { code: 'BANK_BALANCE_EVIDENCE_SEGREGATION' });
   const approved = await approve(ready.id);
   assert.equal(approved.decision, 'approve');
+  assert.deepEqual(await actionsFor(controller), { approve: denied('BANK_BALANCE_EVIDENCE_REVIEWED'), reject: denied('BANK_BALANCE_EVIDENCE_REVIEWED') });
   assert.deepEqual(approved.report, ready.report);
   assert.deepEqual((await compareBankBalanceEvidence(db, controller, ready.id)).changes, []);
   await assert.rejects(compareBankBalanceEvidence(db, remote, ready.id), { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
@@ -1910,6 +1921,7 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   await assert.rejects(db.query('DELETE FROM erp_bank_balance_evidence_review WHERE evidence_id = $1', [ready.id]), { code: '55000' });
 
   const incomplete = await create({ ...payload, checkpoints: [{ date, closingMinor: '90' }] });
+  assert.deepEqual(await actionsFor(controller, incomplete.id), { approve: denied('BANK_BALANCE_EVIDENCE_NOT_READY'), reject: allowed });
   const incompleteComparison = await compareBankBalanceEvidence(db, controller, incomplete.id, detail);
   const incompleteAssessment = { ...readyAssessment, ready: false, missingMovementDates: [date] };
   assert.deepEqual(incompleteComparison.approvalDetail, { recorded: incompleteAssessment, current: incompleteAssessment,

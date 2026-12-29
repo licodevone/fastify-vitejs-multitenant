@@ -1004,7 +1004,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   const evidenceRow = (record, asOf) => {
     const controls = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(record.id)}`;
-    const comparisonQuery = new URLSearchParams({ details: '1', ...(asOf ? { asOf } : {}) });
+    const comparisonQuery = new URLSearchParams({ details: '1', reviewActions: '1', ...(asOf ? { asOf } : {}) });
     const comparison = element('details');
     const comparisonOutput = element('div');
     comparisonOutput.setAttribute('aria-live', 'polite');
@@ -1013,6 +1013,15 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       CHANGED: 'Os dados da conferência mudaram desde o registro.',
       SOURCE_UNAVAILABLE: 'O documento de origem está indisponível nesta filial.' };
     const changedLabels = { SOURCE: 'Documento', PARTNER: 'Parceiro', ENDPOINTS: 'Origem e destino', CHECKS: 'Verificações internas' };
+    const reviewBlockLabels = {
+      CROSS_BORDER_EVIDENCE_ACCESS_DENIED: 'A revisão exige perfil de gestão contábil.',
+      CROSS_BORDER_EVIDENCE_SEGREGATION: 'A revisão exige autoria independente.',
+      CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED: 'A evidência já recebeu parecer.',
+      CROSS_BORDER_EVIDENCE_HISTORICAL_REVIEW: 'Parecer disponível apenas na consulta atual.',
+      CROSS_BORDER_EVIDENCE_NOT_READY: 'Resolva as pendências e capture nova evidência.',
+      CROSS_BORDER_EVIDENCE_STALE: 'Os dados mudaram. Capture nova evidência.',
+      CROSS_BORDER_SOURCE_NOT_FOUND: 'O documento de origem está indisponível nesta filial.',
+    };
     const detailSections = { SOURCE: 'Documento', PARTNER: 'Parceiro', ORIGIN: 'Origem', DESTINATION: 'Destino' };
     const detailFields = { status: 'Situação', currency: 'Moeda', totalMinor: 'Valor em unidades mínimas', createdAt: 'Criação',
       updatedAt: 'Atualização', id: 'Identificador', name: 'Nome', country: 'País', version: 'Versão atual',
@@ -1023,7 +1032,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       loadingComparison = true;
       comparisonOutput.textContent = 'Comparando a evidência com os dados atuais…';
       try {
-        const { comparisonStatus, changedSections, currentIssues, detail } = await api(`${path}/comparison?${comparisonQuery}`);
+        const { comparisonStatus, changedSections, currentIssues, detail, reviewActions } = await api(`${path}/comparison?${comparisonQuery}`);
         comparisonOutput.replaceChildren(element('p', resultLabels[comparisonStatus]));
         if (asOf) comparisonOutput.append(element('p', `Situação da evidência até ${asOf} (UTC). Dados de origem vigentes na consulta.`));
         if (changedSections.length) comparisonOutput.append(element('p', `Áreas alteradas · ${changedSections.map(code => changedLabels[code]).join(', ')}`));
@@ -1043,6 +1052,12 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
           }
           comparisonOutput.append(changes);
         }
+        comparisonOutput.append(makeTable(['Parecer', 'Disponibilidade'], [['approve', 'Aprovar'], ['return', 'Devolver']]
+          .map(([decision, label]) => {
+            const action = reviewActions[decision];
+            return [label, action.allowed ? button(label, () => openOperationalForm(`${label} conferência`, `${path}/review`,
+              [{ name: 'reason', label: 'Justificativa' }], '', { decision })) : reviewBlockLabels[action.blocker] ?? action.blocker];
+          })));
         const download = element('a', 'Baixar comparação em JSON', 'secondary');
         download.href = `${path}/comparison?${comparisonQuery}&download=1`;
         comparisonOutput.append(download);
@@ -1050,11 +1065,6 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       finally { loadingComparison = false; }
     });
     controls.append(comparison);
-    if (!asOf && actor.role === 'accounting_manager' && record.status === 'DRAFT') {
-      const decisions = record.snapshot.ready ? [['approve', 'Aprovar'], ['return', 'Devolver']] : [['return', 'Devolver']];
-      for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`, `${path}/review`,
-        [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
-    }
     if (record.status !== 'DRAFT') {
       const download = button('Baixar evidência JSON', async () => {
         download.disabled = true;

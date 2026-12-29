@@ -280,7 +280,8 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/localization/cross-border/evidence/:id/comparison', async (request, reply) => {
     const actor = requireActor(request);
     const details = request.query.details === '1';
-    const report = await transaction(pool, client => compareCrossBorderEvidence(client, actor, request.params.id, { details, asOf: request.query.asOf }),
+    const report = await transaction(pool, client => compareCrossBorderEvidence(client, actor, request.params.id,
+      { details, asOf: request.query.asOf, reviewActions: request.query.reviewActions }),
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-evidencia-brasil-portugal.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);

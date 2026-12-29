@@ -253,19 +253,54 @@ function comparisonDetail(snapshot, current) {
     removedIssues: [...capturedIssues].filter(code => !currentIssues.has(code)) };
 }
 
-export async function compareCrossBorderEvidence(db, actor, id, { details = false, asOf } = {}) {
+const reviewBlocks = {
+  CROSS_BORDER_EVIDENCE_ACCESS_DENIED: [403, 'Perfil sem acesso à evidência transfronteiriça.'],
+  CROSS_BORDER_EVIDENCE_SEGREGATION: [403, 'A revisão deve ser independente.'],
+  CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED: [409, 'A evidência já foi revisada.'],
+  CROSS_BORDER_EVIDENCE_NOT_READY: [409, 'Resolva as pendências e capture uma nova evidência.'],
+  CROSS_BORDER_EVIDENCE_STALE: [409, 'Os dados da conferência mudaram. Capture uma nova evidência.'],
+};
+
+function evidenceReviewerBlocker(actor, record) {
+  if (actor.role !== 'accounting_manager') return 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED';
+  if (actor.id === record.createdBy) return 'CROSS_BORDER_EVIDENCE_SEGREGATION';
+  return record.status === 'DRAFT' ? null : 'CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED';
+}
+
+function evidenceApprovalBlocker(record, comparisonStatus) {
+  if (!record.snapshot.ready) return 'CROSS_BORDER_EVIDENCE_NOT_READY';
+  if (comparisonStatus === 'SOURCE_UNAVAILABLE') return 'CROSS_BORDER_SOURCE_NOT_FOUND';
+  return comparisonStatus === 'CHANGED' ? 'CROSS_BORDER_EVIDENCE_STALE' : null;
+}
+
+function rejectEvidenceReview(blocker) {
+  if (blocker) fail(...reviewBlocks[blocker], blocker);
+}
+
+export async function compareCrossBorderEvidence(db, actor, id, { details = false, asOf, reviewActions } = {}) {
   const keys = [...scope(actor), recordId(id)];
   validateEvidenceCutoff(asOf);
+  if (reviewActions !== undefined && reviewActions !== '1') {
+    fail(400, 'Use reviewActions=1 para detalhar as opções de parecer.', 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_ACTIONS');
+  }
   const record = await getScopedRecord(db, keys, asOf);
   const report = { schemaVersion: 1, evidenceId: record.id, reviewStatus: record.status,
     capturedReady: record.snapshot.ready, ...(asOf === undefined ? {} : { asOf, sourceBasis: 'CURRENT' }) };
+  const reviewerBlocker = asOf === undefined ? evidenceReviewerBlocker(actor, record) : 'CROSS_BORDER_EVIDENCE_HISTORICAL_REVIEW';
+  const actions = comparisonStatus => {
+    const approvalBlocker = reviewerBlocker ?? evidenceApprovalBlocker(record, comparisonStatus);
+    return { canApprove: approvalBlocker === null, ...(reviewActions === '1' ? { reviewActions: {
+      approve: { allowed: approvalBlocker === null, blocker: approvalBlocker },
+      return: { allowed: reviewerBlocker === null, blocker: reviewerBlocker },
+    } } : {}) };
+  };
   let comparison;
   try {
     comparison = await compareSnapshot(db, actor, keys, record.snapshot);
   } catch (error) {
     if (error.code !== 'CROSS_BORDER_SOURCE_NOT_FOUND') throw error;
     return { ...report, comparisonStatus: 'SOURCE_UNAVAILABLE', currentReady: null, currentIssues: [],
-      changedSections: [], canApprove: false, ...(details ? { detail: null } : {}) };
+      changedSections: [], ...actions('SOURCE_UNAVAILABLE'), ...(details ? { detail: null } : {}) };
   }
   const { unchanged, sourceChanged, partnerChanged, endpointsChanged, checksChanged, current, currentReady, currentIssues } = comparison;
   const changedSections = [];
@@ -273,9 +308,8 @@ export async function compareCrossBorderEvidence(db, actor, id, { details = fals
   if (partnerChanged) changedSections.push('PARTNER');
   if (endpointsChanged) changedSections.push('ENDPOINTS');
   if (checksChanged) changedSections.push('CHECKS');
-  return { ...report, comparisonStatus: unchanged ? 'MATCHED' : 'CHANGED', currentReady, currentIssues, changedSections,
-    canApprove: asOf === undefined && unchanged && record.snapshot.ready && record.status === 'DRAFT'
-      && actor.role === 'accounting_manager' && actor.id !== record.createdBy,
+  const comparisonStatus = unchanged ? 'MATCHED' : 'CHANGED';
+  return { ...report, comparisonStatus, currentReady, currentIssues, changedSections, ...actions(comparisonStatus),
     ...(details ? { detail: comparisonDetail(record.snapshot, current) } : {}) };
 }
 
@@ -300,13 +334,12 @@ export async function reviewCrossBorderEvidence(client, actor, id, payload) {
   const justification = readReason(reason);
   await client.query('SELECT id FROM erp_cross_border_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', keys);
   const record = await getScopedRecord(client, keys);
-  if (record.createdBy === actor.id) fail(403, 'A revisão deve ser independente.', 'CROSS_BORDER_EVIDENCE_SEGREGATION');
-  if (record.status !== 'DRAFT') fail(409, 'A evidência já foi revisada.', 'CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED');
+  rejectEvidenceReview(evidenceReviewerBlocker(actor, record));
 
   if (decision === 'approve') {
-    if (!record.snapshot.ready) fail(409, 'Resolva as pendências e capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_NOT_READY');
+    rejectEvidenceReview(evidenceApprovalBlocker(record));
     const { unchanged } = await compareSnapshot(client, actor, keys, record.snapshot);
-    if (!unchanged) fail(409, 'Os dados da conferência mudaram. Capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_STALE');
+    rejectEvidenceReview(evidenceApprovalBlocker(record, unchanged ? 'MATCHED' : 'CHANGED'));
   }
   await client.query(
     `INSERT INTO erp_cross_border_evidence_review (evidence_id, status, reviewed_by, reason)

@@ -28,6 +28,8 @@ O dossiê individual e seu JSON também aceitam `asOf`. A consulta mantém a cap
 
 A comparação e seu download preservam `asOf` para determinar a existência da evidência e a situação do parecer até o fim do dia UTC. O campo `sourceBasis: CURRENT` identifica que a captura é comparada com a fonte vigente na consulta. No recorte histórico, `canApprove` é falso.
 
+Use `reviewActions=1` na comparação para incluir `reviewActions.approve` e `reviewActions.return`, com `allowed` e `blocker` por decisão. O painel abre as ações na comparação e indica impedimentos por perfil, autoria, parecer existente ou corte histórico. Para aprovação, também indica captura incompleta, origem indisponível ou dados alterados. A devolução continua disponível para uma revisão independente de rascunho com pendências. O download mantém as mesmas opções da consulta no perfil ativo.
+
 `issueCode` filtra pelo código exato de uma pendência registrada na captura. Com esse filtro ou com `summarizeIssues=1`, o painel e o JSON incluem `issueSummary`, com a quantidade de evidências que registraram cada código em todo o recorte, antes da paginação. Uma evidência com códigos diferentes conta uma vez em cada código. O resumo usa as capturas preservadas e não inclui identificadores fiscais.
 
 Os filtros `partnerId`, `originCountry` e `destinationCountry` consultam o UUID e os países preservados na captura. Os países usam duas letras maiúsculas, como `BR` e `PT`. As contagens e a página usam o mesmo recorte. A exportação da fila mantém os filtros escolhidos e os metadados da evidência.

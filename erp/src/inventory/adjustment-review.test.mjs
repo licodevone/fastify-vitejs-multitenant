@@ -304,6 +304,13 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(valuationReadiness.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
       assert.ok(valuationReadiness.blockers.includes('RECEIPT_SOURCE_UNCONFIRMED'));
       assert.ok(valuationReadiness.blockers.includes('APPROVED_POSTING_DRAFT_OUTDATED'));
+      const valuationSelection = { valuationAction: '1' };
+      const detailedValuationReadiness = await inspectInventoryAdjustmentValuationReadiness(client, reviewer, trace, valuationSelection);
+      assert.deepEqual(detailedValuationReadiness, { ...valuationReadiness, valuationAction: {
+        allowed: false, blocker: 'INVENTORY_OFFICIAL_VALUATION_NOT_READY',
+      } });
+      const managerReadiness = await inspectInventoryAdjustmentValuationReadiness(client, manager, trace, valuationSelection);
+      assert.deepEqual(managerReadiness.valuationAction, { allowed: false, blocker: 'INVENTORY_OFFICIAL_VALUATION_ACCESS_DENIED' });
       const decideWithdrawal = (request = withdrawal, decision = 'approve', by = reviewer) =>
         reviewInventoryAdjustmentBasisWithdrawal(client, by, trace, approved.id, request.id, { decision, reason: 'Origem reavaliada' });
       await assert.rejects(requestWithdrawal(), { code: 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_EXISTS' });
@@ -349,6 +356,10 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   const noValuation = await inspectInventoryAdjustmentValuationReadiness(db, actor, noDifference);
   assert.equal(noValuation.status, 'NOT_REQUIRED');
   assert.deepEqual(noValuation.blockers, []);
+  assert.deepEqual((await inspectInventoryAdjustmentValuationReadiness(db, { ...actor, id: 'reviewer' }, noDifference, { valuationAction: '1' })).valuationAction,
+    { allowed: false, blocker: 'INVENTORY_OFFICIAL_VALUATION_NOT_READY' });
+  await assert.rejects(inspectInventoryAdjustmentValuationReadiness(db, actor, noDifference, { valuationAction: '0' }),
+    { code: 'INVALID_INVENTORY_OFFICIAL_VALUATION_ACTION' });
   const missingEvidence = await inspectInventoryAdjustmentPostingEvidence(db, actor, trace);
   assert.equal(missingEvidence.status, 'BLOCKED');
   assert.ok(missingEvidence.blockers.includes('DOCUMENTARY_BASIS_REQUIRED'));

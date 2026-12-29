@@ -357,7 +357,7 @@ function renderBankBalanceCheck(base, { actor, api, element, field, button, make
   return section;
 }
 
-function renderBankBalanceEvidence(path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
+function renderBankBalanceEvidence(path, { api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar evidências", "secondary");
@@ -409,9 +409,10 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
             comparison.dataset.loading = "true";
             comparisonOutput.textContent = "Conferindo a evidência…";
             try {
-              const report = await api(`${endpoint}/comparison?approvalDetail=1`);
+              const query = new URLSearchParams({ approvalDetail: "1", ...(cutoff ? {} : { reviewActions: "1" }) });
+              const report = await api(`${endpoint}/comparison?${query}`);
               const comparisonDownload = element("a", "Baixar comparação em JSON", "secondary");
-              comparisonDownload.href = `${endpoint}/comparison?approvalDetail=1&download=1`;
+              comparisonDownload.href = `${endpoint}/comparison?${query}&download=1`;
               const amount = value => accountingMoney(value ?? "0", report.currency);
               const pair = (change, key) => `${amount(change.recorded?.[key])} → ${amount(change.current?.[key])}`;
               comparisonOutput.replaceChildren(element("p", report.status === "CURRENT"
@@ -433,17 +434,21 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
                 report.changes.map(change => [change.date, `${change.recorded?.entryCount ?? "0"} → ${change.current?.entryCount ?? "0"}`,
                   pair(change, "creditMinor"), pair(change, "debitMinor"),
                   `${change.recorded?.unmatchedCount ?? "0"} → ${change.current?.unmatchedCount ?? "0"}`])));
+              if (report.reviewActions) {
+                const actionLabels = { ...approvalLabels, BANK_STATEMENT_ACCESS_DENIED: "O parecer exige o perfil de controladoria.",
+                  BANK_BALANCE_EVIDENCE_SEGREGATION: "O parecer exige uma pessoa diferente de quem registrou a evidência.",
+                  BANK_BALANCE_EVIDENCE_REVIEWED: "A evidência já recebeu um parecer." };
+                for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+                  const action = report.reviewActions[decision];
+                  comparisonDownload.before(action.allowed ? button(label, () => openOperationalForm(`${label} a evidência de saldo`, `${endpoint}/review`,
+                    [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "Registre a justificativa do parecer.", { decision }))
+                    : element("p", `${label} · ${actionLabels[action.blocker] ?? action.blocker}`));
+                }
+              }
             } catch (error) { comparisonOutput.textContent = error.message; }
             finally { delete comparison.dataset.loading; }
           });
           controls.append(download, comparison);
-          if (!cutoff && !row.decision && actor.role === "controller") {
-            for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
-              controls.append(button(label, () => openOperationalForm(`${label} a evidência de saldo`, `${endpoint}/review`,
-                [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
-                "Consulte o dossiê antes de registrar o parecer.", { decision })));
-            }
-          }
           const status = row.decision === "approve" ? "Aprovada" : row.decision === "reject" ? "Rejeitada" : "Pendente";
           const validity = row.validity === "CURRENT" ? "Vigente" : row.validity === "OUTDATED" ? "Desatualizada" : "—";
           return [row.sourceReference, `${row.accountCode} · ${row.currency}`, `${row.from} a ${row.to}`,

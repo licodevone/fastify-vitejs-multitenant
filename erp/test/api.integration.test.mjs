@@ -3536,6 +3536,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(readyForValuation.basis.receiptSource, documentedPostingEvidence.basis.receiptSource);
   assert.equal(readyForValuation.approval.id, postingEvidenceRecord.id);
   assert.deepEqual(await get(`${inventoryValuationReadinessPath}?download=1`, controller), readyForValuation);
+  const valuationActionPath = `${inventoryValuationReadinessPath}?valuationAction=1`;
+  const valuationActionReport = await get(valuationActionPath, controller);
+  assert.deepEqual(valuationActionReport, { ...readyForValuation, valuationAction: { allowed: true, blocker: null } });
+  assert.deepEqual(await get(`${valuationActionPath}&download=1`, controller), valuationActionReport);
+  assert.equal((await get(valuationActionPath, localAccountingManager)).valuationAction.blocker, 'INVENTORY_OFFICIAL_VALUATION_ACCESS_DENIED');
   const officialValuationPath = `/api/stock/inventory-adjustments/${count.id}/official-valuation`;
   const officialValuationInput = { evidenceId: postingEvidenceRecord.id, reason: 'Valoração baseada no recebimento conciliado' };
   const inventoryPostingPath = `/api/stock/inventory-adjustments/${count.id}/post`;
@@ -5982,9 +5987,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(balanceEvidenceRecord.report.movementSummary.consistent, 1);
   const bankEvidenceDetail = `${bankEvidencePath}/${balanceEvidenceRecord.id}`;
   await get(bankEvidenceDetail, remoteController, 404);
+  const bankEvidenceActionsPath = `${bankEvidenceDetail}/comparison?reviewActions=1`;
+  const bankEvidenceActions = await get(bankEvidenceActionsPath, controller);
+  assert.deepEqual(bankEvidenceActions.reviewActions, { approve: { allowed: true, blocker: null }, reject: { allowed: true, blocker: null } });
+  assert.deepEqual(await get(`${bankEvidenceActionsPath}&download=1`, controller), bankEvidenceActions);
+  assert.equal((await get(bankEvidenceActionsPath, treasury)).reviewActions.approve.blocker, 'BANK_STATEMENT_ACCESS_DENIED');
   const bankEvidenceReview = await post(controller, `${bankEvidenceDetail}/review`, { decision: 'approve', reason: 'Saldos e totais brutos conferidos' });
   assert.equal(bankEvidenceReview.statusCode, 200, bankEvidenceReview.payload);
   assert.equal(bankEvidenceReview.json().decision, 'approve');
+  assert.equal((await get(bankEvidenceActionsPath, controller)).reviewActions.reject.blocker, 'BANK_BALANCE_EVIDENCE_REVIEWED');
   const bankEvidenceFile = await app.inject({ url: `${bankEvidenceDetail}?download=1`, headers: { cookie: controller } });
   assert.equal(bankEvidenceFile.headers['content-disposition'], 'attachment; filename="evidencia-saldo-extrato.json"');
   assert.deepEqual(bankEvidenceFile.json(), bankEvidenceReview.json());
@@ -8010,6 +8021,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rehearsal.statusCode, 201, rehearsal.payload);
   const rehearsalId = rehearsal.json().rehearsal.id;
   assert.equal(rehearsal.json().rehearsal.cutoverId, cutover.json().cutover.id);
+  const rehearsalActionsPath = `${rehearsalPath}?reviewActions=1`;
+  const rehearsalActions = await get(rehearsalActionsPath, rolloutApprover);
+  assert.deepEqual(rehearsalActions.rehearsals[0].reviewActions,
+    { confirm: { allowed: true, blocker: null }, return: { allowed: true, blocker: null } });
+  assert.deepEqual(await get(`${rehearsalPath}/export?reviewActions=1`, rolloutApprover),
+    { schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalActions });
   const confirmedRehearsal = await post(rolloutApprover, `${rehearsalPath}/${rehearsalId}/review`, {
     decision: 'confirm', reason: 'Contagem e prazo confirmados por revisão independente',
   });
@@ -11250,6 +11267,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const detailedExchange = await get(detailedExchangePath, localAccountingManager);
   assert.deepEqual(detailedExchange, { ...exchangeComparison, detail: { changes: [], addedIssues: [], removedIssues: [] } });
   assert.deepEqual(await get(`${detailedExchangePath}&download=1`, localAccountingManager), detailedExchange);
+  const exchangeActionsPath = `${detailedExchangePath}&reviewActions=1`;
+  const exchangeActions = await get(exchangeActionsPath, localAccountingManager);
+  assert.deepEqual(exchangeActions, { ...detailedExchange, reviewActions: {
+    approve: { allowed: true, blocker: null }, return: { allowed: true, blocker: null },
+  } });
+  assert.deepEqual(await get(`${exchangeActionsPath}&download=1`, localAccountingManager), exchangeActions);
   const reviewedExchange = await post(localAccountingManager, savedEvidencePath + '/review', { decision: 'approve', reason: 'Cadastro e operação conferidos' });
   assert.equal(reviewedExchange.statusCode, 200, reviewedExchange.payload);
   assert.equal(reviewedExchange.json().record.status, 'APPROVED');

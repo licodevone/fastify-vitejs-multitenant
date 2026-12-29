@@ -1075,6 +1075,12 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
     ], 'Informe as evidências e as medições do ensaio realizado.')));
   const labels = { PENDING: 'Em revisão', CONFIRMED: 'Confirmado', RETURNED: 'Devolvido' };
   const failureLabels = { COUNT_MISMATCH: 'Contagem divergente', TIME_EXCEEDED: 'Prazo excedido', BOTH: 'Contagem divergente e prazo excedido' };
+  const reviewBlockers = {
+    ROLLOUT_REHEARSAL_ACCESS_DENIED: 'A revisão exige o perfil aprovador.',
+    ROLLOUT_REHEARSAL_WAVE_STATE: 'A revisão exige onda em andamento ou pausada.',
+    ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED: 'A revisão exige alguém diferente dos autores da onda e do ensaio.',
+    ROLLOUT_REHEARSAL_TARGET_NOT_MET: 'A confirmação exige a meta de recuperação atingida.',
+  };
   const results = element('div');
   const notice = element('p');
   notice.setAttribute('role', 'status');
@@ -1094,6 +1100,7 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     params.set('limit', '25');
     params.set('diagnosis', '1');
+    params.set('reviewActions', '1');
     return params;
   }
   async function loadRehearsals(params) {
@@ -1112,11 +1119,16 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
         const controls = element('div', undefined, 'filter');
         controls.append(renderRehearsalComparison(`${path}/${encodeURIComponent(row.id)}/comparison`,
           { api, element, makeTable, labels, asOf }));
-        if (!asOf && actor.role === 'rollout_approver' && active && row.status === 'PENDING' && row.createdBy !== actor.id) {
-          const decisions = row.restoredWithinTarget ? [['confirm', 'Confirmar'], ['return', 'Devolver']] : [['return', 'Devolver']];
-          for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
-            `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
-          )));
+        if (!asOf && row.status === 'PENDING') {
+          const blockers = new Set();
+          for (const [decision, label] of [['confirm', 'Confirmar'], ['return', 'Devolver']]) {
+            const action = row.reviewActions[decision];
+            if (action.allowed) controls.append(button(label, () => openOperationalForm(
+              `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
+            )));
+            else if (reviewBlockers[action.blocker]) blockers.add(reviewBlockers[action.blocker]);
+          }
+          for (const message of blockers) controls.append(element('p', message));
         }
         return [...cells, controls];
       });

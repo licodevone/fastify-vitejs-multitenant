@@ -621,13 +621,30 @@ async function compareRecordedBankBalance(client, actor, report, includeApproval
       evidenceBlocker: balanceEvidenceApprovalBlocker(recorded.ready, movementsChanged, live.ready) } } : {}) };
 }
 
-export async function compareBankBalanceEvidence(client, actor, id, { approvalDetail } = {}) {
+function balanceEvidenceReviewBlocker(actor, evidence) {
+  if (actor.role !== 'controller') return 'BANK_STATEMENT_ACCESS_DENIED';
+  if (evidence.createdBy === actor.id) return 'BANK_BALANCE_EVIDENCE_SEGREGATION';
+  return evidence.decision ? 'BANK_BALANCE_EVIDENCE_REVIEWED' : null;
+}
+
+export async function compareBankBalanceEvidence(client, actor, id, { approvalDetail, reviewActions } = {}) {
   const evidence = await getBankBalanceEvidence(client, actor, id);
   if (approvalDetail !== undefined && approvalDetail !== '1') {
     fail(400, 'Use approvalDetail=1 para consultar os critérios da evidência de saldo.', 'INVALID_BANK_BALANCE_EVIDENCE_APPROVAL_DETAIL');
   }
-  return { schemaVersion: 1, evidenceId: evidence.id, accountCode: evidence.accountCode, currency: evidence.currency,
-    from: evidence.from, to: evidence.to, ...await compareRecordedBankBalance(client, actor, evidence.report, approvalDetail === '1') };
+  if (reviewActions !== undefined && reviewActions !== '1') {
+    fail(400, 'Use reviewActions=1 para consultar as decisões disponíveis.', 'INVALID_BANK_BALANCE_EVIDENCE_REVIEW_ACTIONS');
+  }
+  const comparison = await compareRecordedBankBalance(client, actor, evidence.report, approvalDetail === '1');
+  const report = { schemaVersion: 1, evidenceId: evidence.id, accountCode: evidence.accountCode, currency: evidence.currency,
+    from: evidence.from, to: evidence.to, ...comparison };
+  if (reviewActions === undefined) return report;
+  const blocker = balanceEvidenceReviewBlocker(actor, evidence);
+  const approvalBlocker = blocker ?? balanceEvidenceApprovalBlocker(comparison.recordedReady, comparison.status === 'OUTDATED', comparison.currentReady);
+  return { ...report, reviewActions: {
+    approve: { allowed: approvalBlocker === null, blocker: approvalBlocker },
+    reject: { allowed: blocker === null, blocker },
+  } };
 }
 
 export async function reviewBankBalanceEvidence(client, actor, id, { decision, reason } = {}) {
@@ -635,8 +652,9 @@ export async function reviewBankBalanceEvidence(client, actor, id, { decision, r
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_BANK_BALANCE_EVIDENCE_DECISION');
   const justification = label(reason, 'a justificativa', 400);
   const evidence = await getBankBalanceEvidence(client, actor, id);
-  if (evidence.createdBy === actor.id) fail(403, 'A evidência exige outro responsável pela revisão.', 'BANK_BALANCE_EVIDENCE_SEGREGATION');
-  if (evidence.decision) fail(409, 'A evidência já recebeu um parecer.', 'BANK_BALANCE_EVIDENCE_REVIEWED');
+  const blocker = balanceEvidenceReviewBlocker(actor, evidence);
+  if (blocker === 'BANK_BALANCE_EVIDENCE_SEGREGATION') fail(403, 'A evidência exige outro responsável pela revisão.', blocker);
+  if (blocker === 'BANK_BALANCE_EVIDENCE_REVIEWED') fail(409, 'A evidência já recebeu um parecer.', blocker);
   if (decision === 'approve') {
     if (!balanceEvidenceAssessment(evidence.report).ready) {
       fail(409, 'A aprovação exige saldos consistentes e créditos e débitos conferidos para todos os dias com lançamentos.',

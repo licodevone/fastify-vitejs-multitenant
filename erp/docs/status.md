@@ -458,6 +458,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Fiscal. A vigência do ensaio de NF-e informa se o perfil pode confirmar ou rejeitar e explica os bloqueios de cada decisão.
 - Recuperação. O ensaio PITR pode repetir a restauração de um volume retido em modo somente leitura, usando a evidência da origem já registrada.
 
+- Tesouraria. A comparação de evidências de saldo indica separadamente os bloqueios de aprovação e rejeição para o perfil autenticado.
+- Estoque. A pré-conferência da valoração oficial identifica bloqueios de perfil, evidência e segregação antes do registro.
+- Implantação. A fila de ensaios detalha a disponibilidade de confirmação e devolução conforme o perfil, a onda e a meta.
+- Localização. A comparação Brasil–Portugal informa os bloqueios para aprovar ou devolver, inclusive na consulta histórica.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
