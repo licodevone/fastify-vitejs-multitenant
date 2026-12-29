@@ -409,15 +409,25 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
             comparison.dataset.loading = "true";
             comparisonOutput.textContent = "Conferindo a evidência…";
             try {
-              const report = await api(`${endpoint}/comparison`);
+              const report = await api(`${endpoint}/comparison?approvalDetail=1`);
               const comparisonDownload = element("a", "Baixar comparação em JSON", "secondary");
-              comparisonDownload.href = `${endpoint}/comparison?download=1`;
+              comparisonDownload.href = `${endpoint}/comparison?approvalDetail=1&download=1`;
               const amount = value => accountingMoney(value ?? "0", report.currency);
               const pair = (change, key) => `${amount(change.recorded?.[key])} → ${amount(change.current?.[key])}`;
               comparisonOutput.replaceChildren(element("p", report.status === "CURRENT"
                 ? "Os lançamentos mantêm os totais registrados." : "Os lançamentos mudaram após o registro."),
               element("p", `Saldo registrado ${amount(report.recordedClosingMinor)} · Saldo atual ${amount(report.currentClosingMinor)}`),
               comparisonDownload);
+              const { recorded, current, evidenceBlocker } = report.approvalDetail;
+              const closingStates = { CONSISTENT: "Consistente", DIVERGENT: "Divergente", NO_ENTRIES: "Sem lançamentos" };
+              const approvalLabels = { BANK_BALANCE_EVIDENCE_NOT_READY: "A conferência registrada tem pendências para aprovação.",
+                BANK_BALANCE_EVIDENCE_OUTDATED: "A aprovação exige uma nova conferência dos movimentos atuais." };
+              const dates = values => values.join(" · ") || "—";
+              comparisonDownload.before(element("p", approvalLabels[evidenceBlocker] ?? "A evidência atende aos critérios de saldo e movimentos."),
+                makeTable(["Conferência", "Saldo final", "Datas sem totais de créditos e débitos", "Datas com saldos divergentes",
+                  "Datas com créditos ou débitos divergentes"], [["Registrada", recorded], ["Atual", current]].map(([name, assessment]) =>
+                  [name, closingStates[assessment.closingStatus] ?? assessment.closingStatus, dates(assessment.missingMovementDates),
+                    dates(assessment.divergentClosingDates), dates(assessment.divergentMovementDates)])));
               if (report.changes.length) comparisonDownload.before(makeTable(
                 ["Data", "Lançamentos", "Créditos", "Débitos", "Pendências de conciliação"],
                 report.changes.map(change => [change.date, `${change.recorded?.entryCount ?? "0"} → ${change.current?.entryCount ?? "0"}`,

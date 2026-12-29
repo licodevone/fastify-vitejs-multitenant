@@ -1874,6 +1874,14 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
     client => reviewBankBalanceEvidence(client, actor, id, { decision: 'approve', reason: 'Extrato conferido' }));
   const ready = await create(payload);
   await assert.rejects(getBankBalanceEvidence(db, remote, ready.id), { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
+  const detail = { approvalDetail: '1' };
+  const readyComparison = await compareBankBalanceEvidence(db, controller, ready.id, detail);
+  const readyAssessment = { ready: true, closingStatus: 'CONSISTENT', missingMovementDates: [],
+    divergentClosingDates: [], divergentMovementDates: [] };
+  assert.deepEqual(readyComparison.approvalDetail, { recorded: readyAssessment, current: readyAssessment, evidenceBlocker: null });
+  await assert.rejects(compareBankBalanceEvidence(db, remote, ready.id, detail), { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(compareBankBalanceEvidence(db, controller, ready.id, { approvalDetail: '0' }),
+    { code: 'INVALID_BANK_BALANCE_EVIDENCE_APPROVAL_DETAIL' });
   assert.deepEqual((await listBankBalanceEvidence(db, remote)).evidence, []);
   assert.deepEqual((await listBankBalanceEvidence(db, controller)).evidence.map(item => item.id), [ready.id]);
   await assert.rejects(approve(ready.id, treasury), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
@@ -1902,6 +1910,10 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   await assert.rejects(db.query('DELETE FROM erp_bank_balance_evidence_review WHERE evidence_id = $1', [ready.id]), { code: '55000' });
 
   const incomplete = await create({ ...payload, checkpoints: [{ date, closingMinor: '90' }] });
+  const incompleteComparison = await compareBankBalanceEvidence(db, controller, incomplete.id, detail);
+  const incompleteAssessment = { ...readyAssessment, ready: false, missingMovementDates: [date] };
+  assert.deepEqual(incompleteComparison.approvalDetail, { recorded: incompleteAssessment, current: incompleteAssessment,
+    evidenceBlocker: 'BANK_BALANCE_EVIDENCE_NOT_READY' });
   await assert.rejects(approve(incomplete.id), { code: 'BANK_BALANCE_EVIDENCE_NOT_READY' });
   const rejected = await transaction(db, client =>
     reviewBankBalanceEvidence(client, controller, incomplete.id, { decision: 'reject', reason: 'Sem totais brutos' }));
@@ -1909,11 +1921,13 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   const outdated = await create(payload);
   await importEntries([{ ...credit, reference: 'C-02', amountMinor: 20 },
     { ...credit, reference: 'D-01', direction: 'DEBIT', amountMinor: 20 }]);
-  const changed = await compareBankBalanceEvidence(db, controller, outdated.id);
+  const changed = await compareBankBalanceEvidence(db, controller, outdated.id, detail);
   assert.equal(changed.status, 'OUTDATED');
   assert.equal(changed.recordedClosingMinor, changed.currentClosingMinor);
   assert.equal(changed.changes[0].current.creditMinor, '120');
   assert.equal(changed.changes[0].current.debitMinor, '20');
+  assert.deepEqual(changed.approvalDetail, { recorded: readyAssessment,
+    current: { ...readyAssessment, ready: false, divergentMovementDates: [date] }, evidenceBlocker: 'BANK_BALANCE_EVIDENCE_OUTDATED' });
   await assert.rejects(approve(outdated.id), { code: 'BANK_BALANCE_EVIDENCE_OUTDATED' });
   assert.deepEqual((await getBankBalanceEvidence(db, controller, outdated.id)).report, outdated.report);
   const approvedSelection = { accountCode: 'HML', currency: 'BRL', reviewStatus: 'APPROVED', limit: '1' };

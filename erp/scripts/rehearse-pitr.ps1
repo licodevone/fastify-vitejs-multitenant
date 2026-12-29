@@ -7,10 +7,17 @@ param(
     [ValidateRange(1, 86400000)]
     [int] $MaxRestoreMilliseconds,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{1,127}$')]
-    [string] $ArtifactVolume
+    [string] $ArtifactVolume,
+    [ValidatePattern('\Aerp-pitr-[0-9a-f]{32}\z')]
+    [string] $ReplayRunId
 )
 
 $ErrorActionPreference = 'Stop'
+$replay = $PSBoundParameters.ContainsKey('ReplayRunId')
+if ($replay -and -not $ArtifactVolume) { throw 'Informe o volume retido em -ArtifactVolume com -ReplayRunId.' }
+if ($replay -and $PSBoundParameters.ContainsKey('SyntheticProductCount')) {
+    throw 'Na reexecução, o volume sintético é obtido dos artefatos retidos.'
+}
 if ($ReportPath) {
     $reportFullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
     $reportDirectory = [IO.Path]::GetDirectoryName($reportFullPath)
@@ -23,13 +30,18 @@ if ($ReportPath) {
 }
 $startedAt = [DateTimeOffset]::UtcNow
 $stopwatch = [Diagnostics.Stopwatch]::StartNew()
-$erpRoot = Split-Path -Parent $PSScriptRoot
-$migrationFiles = Get-ChildItem -LiteralPath (Join-Path $erpRoot 'src') -Recurse -File -Filter '*.sql' |
-    Where-Object Name -Match '^\d{3}-.*\.sql$' | Sort-Object Name
-if (-not $migrationFiles -or $migrationFiles[0].Name -ne '001-initial.sql') {
-    throw 'As migrações esperadas do ERP não foram encontradas.'
+$schema = ''
+$migrationCount = 0
+if (-not $replay) {
+    $erpRoot = Split-Path -Parent $PSScriptRoot
+    $migrationFiles = Get-ChildItem -LiteralPath (Join-Path $erpRoot 'src') -Recurse -File -Filter '*.sql' |
+        Where-Object Name -Match '^\d{3}-.*\.sql$' | Sort-Object Name
+    if (-not $migrationFiles -or $migrationFiles[0].Name -ne '001-initial.sql') {
+        throw 'As migrações esperadas do ERP não foram encontradas.'
+    }
+    $schema = ($migrationFiles | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+    $migrationCount = $migrationFiles.Count
 }
-$schema = ($migrationFiles | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
 
 $rehearsal = @'
 set -eu
@@ -39,6 +51,7 @@ artifact=/var/lib/postgresql/data/$ERP_PITR_RUN_ID
 archive=$artifact/wal
 backup=$artifact/backup
 fixture_size=$ERP_PITR_SYNTHETIC_PRODUCT_COUNT
+migration_count=__ERP_MIGRATION_COUNT__
 
 trap 'result=$?; if [ "$result" -ne 0 ]; then
     for file in /tmp/pitr-init.log /tmp/pitr-source.log /tmp/pitr-restored.log; do
@@ -413,7 +426,7 @@ PITR-STEP|RELEASED|1|finish|pitr-production|Encerramento sintético|2026-12-15T1
 fi
 
 printf 'Estado: recuperado e conferido no alvo erp_pitr_target\n'
-printf 'Migrações SQL aplicadas: __ERP_MIGRATION_COUNT__\n'
+printf 'Migrações SQL aplicadas na origem: %s\n' "$migration_count"
 printf 'LSN do alvo: %s\nSegmento arquivado após o alvo: %s\n' "$target_lsn" "$archived_wal"
 }
 
@@ -466,9 +479,37 @@ if [ "$ERP_PITR_PHASE" = source ]; then
     production_state 5443 > "$artifact/source-production"
     production_output_state 5443 false > "$artifact/source-output"
     scale_state 5443 > "$artifact/source-scale"
-    if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then state_json 5443 > "$artifact/source.json"; fi
+    if [ "${ERP_PITR_REPORT:-0}" = 1 ] || [ "${ERP_PITR_RETAINED:-0}" = 1 ]; then
+        state_json 5443 > "$artifact/source.json"
+    fi
+    printf '%s\n' "$fixture_size" > "$artifact/fixture-size"
+    printf '%s\n' "$migration_count" > "$artifact/migration-count"
     pg_ctl -D "$source" -m fast -w -t 60 stop >/dev/null
     exit 0
+fi
+
+if [ "$ERP_PITR_PHASE" = replay ]; then
+    if [ ! -d "$artifact" ]; then
+        printf 'Diretório do ensaio retido não encontrado no volume.\n' >&2
+        exit 1
+    fi
+    if [ ! -s "$artifact/fixture-size" ] || [ ! -s "$artifact/migration-count" ]; then
+        printf 'Os artefatos retidos não incluem os metadados necessários para reexecução.\n' >&2
+        exit 1
+    fi
+    fixture_size=$(cat "$artifact/fixture-size")
+    migration_count=$(cat "$artifact/migration-count")
+    case "$fixture_size:$migration_count" in
+        *[!0-9:]*)
+            printf 'Os metadados retidos devem conter apenas valores decimais.\n' >&2
+            exit 1
+            ;;
+    esac
+    if ! printf '%s\n' "$fixture_size" | grep -Eq '^(0|[1-9][0-9]{0,4}|100000)$' ||
+       ! printf '%s\n' "$migration_count" | grep -Eq '^[1-9][0-9]{0,5}$'; then
+        printf 'Os metadados retidos do volume sintético ou das migrações são inválidos.\n' >&2
+        exit 1
+    fi
 fi
 
 restore_backup
@@ -491,21 +532,21 @@ if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then
     restored_json=$(state_json 5444)
     backup_inventory=$(artifact_inventory "$backup") || { printf 'Não foi possível inventariar os arquivos de backup.\n' >&2; exit 1; }
     wal_inventory=$(artifact_inventory "$archive") || { printf 'Não foi possível inventariar os arquivos de WAL.\n' >&2; exit 1; }
-    printf 'ERP_PITR_REPORT {"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s,"syntheticScale":{"requestedProducts":%s,"source":%s,"restored":%s},"files":{"backup":%s,"wal":%s}}\n' \
-        "$target_lsn" "$archived_wal" "$source_json" "$restored_json" "$fixture_size" "$source_scale" "$restored_scale" \
+    printf 'ERP_PITR_REPORT {"migrationCount":%s,"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s,"syntheticScale":{"requestedProducts":%s,"source":%s,"restored":%s},"files":{"backup":%s,"wal":%s}}\n' \
+        "$migration_count" "$target_lsn" "$archived_wal" "$source_json" "$restored_json" "$fixture_size" "$source_scale" "$restored_scale" \
         "$backup_inventory" "$wal_inventory"
 fi
 '@
 
 $rehearsal = $rehearsal.Replace('__ERP_SCHEMA__', $schema)
 # O PowerShell no Windows acrescenta CRLF ao enviar a última linha ao Docker.
-$rehearsal = $rehearsal.Replace('__ERP_MIGRATION_COUNT__', [string]$migrationFiles.Count).Replace("`r`n", "`n") + "`n# EOF"
+$rehearsal = $rehearsal.Replace('__ERP_MIGRATION_COUNT__', [string]$migrationCount).Replace("`r`n", "`n") + "`n# EOF"
 $dockerArgs = @('run', '--rm', '--interactive', '--pull', 'never', '--network', 'none', '--user', 'postgres', '--entrypoint', 'sh')
 $dockerArgs += @('--env', "ERP_PITR_SYNTHETIC_PRODUCT_COUNT=$SyntheticProductCount")
 if ($ReportPath) { $dockerArgs += @('--env', 'ERP_PITR_REPORT=1') }
 $prefix = 'ERP_PITR_REPORT '
 $evidence = $null
-$runId = 'erp-pitr-' + [guid]::NewGuid().ToString('N')
+$runId = if ($replay) { $ReplayRunId } else { 'erp-pitr-' + [guid]::NewGuid().ToString('N') }
 $dockerArgs += @('--env', "ERP_PITR_RUN_ID=$runId")
 $temporaryVolume = -not $PSBoundParameters.ContainsKey('ArtifactVolume')
 $volume = $runId
@@ -517,18 +558,23 @@ if ($temporaryVolume) {
     $volume = $ArtifactVolume
     $driver = & docker volume inspect --format '{{.Driver}}' $volume
     if ($LASTEXITCODE -ne 0 -or -not $driver) { throw 'Informe um volume de artefatos já provisionado no Docker.' }
+    $dockerArgs += @('--env', 'ERP_PITR_RETAINED=1')
     Write-Output "Artefatos do ensaio em $volume/$runId"
 }
 try {
     $mount = "type=volume,source=$volume,target=/var/lib/postgresql/data"
     if (-not $temporaryVolume) { $mount += ',volume-nocopy' }
-    $sourceTimer = [Diagnostics.Stopwatch]::StartNew()
-    $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=source --mount $mount postgres:17-alpine -s
-    if ($LASTEXITCODE -ne 0) { throw "A preparação do backup PITR retornou código $LASTEXITCODE." }
-    $sourceTimer.Stop()
+    if (-not $replay) {
+        $sourceTimer = [Diagnostics.Stopwatch]::StartNew()
+        $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=source --mount $mount postgres:17-alpine -s
+        if ($LASTEXITCODE -ne 0) { throw "A preparação do backup PITR retornou código $LASTEXITCODE." }
+        $sourceTimer.Stop()
+        Write-Output "Preparação e backup em $($sourceTimer.ElapsedMilliseconds) ms"
+    }
 
+    $restorePhase = if ($replay) { 'replay' } else { 'restore' }
     $restoreTimer = [Diagnostics.Stopwatch]::StartNew()
-    $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=restore --mount "$mount,readonly" postgres:17-alpine -s | ForEach-Object {
+    $rehearsal | & docker @dockerArgs --env "ERP_PITR_PHASE=$restorePhase" --mount "$mount,readonly" postgres:17-alpine -s | ForEach-Object {
         if ($ReportPath -and $_.StartsWith($prefix)) {
             $evidence = $_.Substring($prefix.Length)
         } else {
@@ -537,7 +583,6 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "A recuperação PITR retornou código $LASTEXITCODE." }
     $restoreTimer.Stop()
-    Write-Output "Preparação e backup em $($sourceTimer.ElapsedMilliseconds) ms"
     Write-Output "Restauração e conferência em $($restoreTimer.ElapsedMilliseconds) ms"
     if ($PSBoundParameters.ContainsKey('MaxRestoreMilliseconds') -and $restoreTimer.ElapsedMilliseconds -gt $MaxRestoreMilliseconds) {
         throw "A restauração e a conferência excederam o limite de $MaxRestoreMilliseconds ms."
@@ -556,12 +601,13 @@ if ($ReportPath) {
     $report = [ordered]@{
         schemaVersion = 1
         outcome = 'verified'
+        runMode = if ($replay) { 'replay-retained' } else { 'fresh-rehearsal' }
         startedAtUtc = $startedAt.ToString('o')
         durationMs = $stopwatch.ElapsedMilliseconds
-        sourcePhaseMs = $sourceTimer.ElapsedMilliseconds
+        sourcePhaseMs = if ($replay) { $null } else { $sourceTimer.ElapsedMilliseconds }
         restorePhaseMs = $restoreTimer.ElapsedMilliseconds
         maxRestoreMs = if ($PSBoundParameters.ContainsKey('MaxRestoreMilliseconds')) { $MaxRestoreMilliseconds } else { $null }
-        migrationCount = $migrationFiles.Count
+        migrationCount = $verified.migrationCount
         backupVerified = $true
         restoreEnvironment = 'separate-container-read-only-volume'
         artifactStorage = [ordered]@{

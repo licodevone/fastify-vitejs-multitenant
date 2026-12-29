@@ -268,6 +268,8 @@ A consulta `GET /api/accounting/purchase-payment-rules/diagnosis` confere as con
 
 Use `pending=1` para incluir `proposals` com o diagnóstico da conta de crédito de cada proposta pendente. `approvalReady` indica se a conta atende aos critérios contábeis da aprovação. O corte `asOf` reconstitui as propostas pendentes ao fim do dia UTC, e `accountBasis: "CURRENT_CHART"` identifica o plano vigente usado na conferência.
 
+Na conferência `/payment-rule-applications`, use `detail=1` para incluir os campos divergentes de cada pagamento e estorno. Painel e JSON identificam separadamente origem, referência, moeda, vínculo de estorno, data de ocorrência e partidas. Casos de diário ou lançamento ausente mantêm sua situação própria.
+
 Com `asOf`, o diagnóstico retorna em `current` as regras efetivas no fim da data UTC avaliadas pelo plano de contas atual. A consulta sem corte inclui a exposição a estornos e a amostra de pagamentos.
 `proposalCoverage=1` no diagnóstico de fechamento da empresa e no JSON identifica a última proposta de cada filial na competência. Mostra se ela aguarda parecer, foi rejeitada, aguarda contabilização, foi contabilizada ou estornada. Os totais englobam todas as filiais da empresa, inclusive as que estão fora do filtro de situação. A indicação da proposta é informativa e preserva os critérios de prontidão.
 

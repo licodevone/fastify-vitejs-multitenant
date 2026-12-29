@@ -403,6 +403,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual([tracedPayment.posting.status, tracedPayment.reversal.status], ['MATCHED', 'MATCHED']);
   assert.deepEqual(tracedPayment.posting.recordedLines, tracedPayment.posting.postedLines);
   assert.deepEqual(await get(`${purchasePaymentTracePath}?download=1`, controller), purchasePaymentTrace);
+  const detailedPurchaseTracePath = `${purchasePaymentTracePath}?detail=1`;
+  const detailedPurchaseTrace = await get(detailedPurchaseTracePath, controller);
+  assert.equal(detailedPurchaseTrace.detail, '1');
+  assert.deepEqual(detailedPurchaseTrace.entries[0].posting.differences, []);
+  assert.deepEqual(detailedPurchaseTrace.entries[0].reversal.differences, []);
+  assert.deepEqual(await get(`${detailedPurchaseTracePath}&download=1`, controller), detailedPurchaseTrace);
   await expectPurchase(command(controller, 'reverse', { type: 'invoice', id: invoice.invoiceId, reason: 'Nota cancelada em simulação' }));
   await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: receiptId, reason: 'Devolução integral do recebimento' }));
   const reversedReceiptReview = await get(receiptReviewPath, controller);
@@ -5987,6 +5993,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(balanceEvidenceComparison.status, 'CURRENT');
   assert.deepEqual(balanceEvidenceComparison.changes, []);
   assert.deepEqual(await get(`${bankEvidenceComparisonPath}?download=1`, controller), balanceEvidenceComparison);
+  const detailedBankEvidencePath = `${bankEvidenceComparisonPath}?approvalDetail=1`;
+  const { approvalDetail: bankApprovalDetail, ...bankEvidenceBase } = await get(detailedBankEvidencePath, treasury);
+  assert.deepEqual(bankEvidenceBase, balanceEvidenceComparison);
+  assert.equal(bankApprovalDetail.recorded.ready, balanceEvidenceComparison.recordedReady);
+  assert.equal(bankApprovalDetail.current.ready, balanceEvidenceComparison.currentReady);
+  assert.deepEqual(await get(`${detailedBankEvidencePath}&download=1`, controller), { ...bankEvidenceBase, approvalDetail: bankApprovalDetail });
   await get(bankEvidenceComparisonPath, remoteController, 404);
   const bankEvidenceRegistryPath = `${bankEvidencePath}?accountCode=TES-01&currency=BRL&reviewStatus=APPROVED&limit=1`;
   const evidenceRegistry = await get(bankEvidenceRegistryPath, controller);
@@ -12084,6 +12096,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const nfeDossierAfterRetest = await get(nfeHomologationDossierPath, accounts);
   assert.equal(nfeDossierAfterRetest.internalTest.latest.id, passedInternalNfe.id);
   assert.deepEqual(nfeDossierAfterRetest.internalTest, await get(internalNfeValidityPath, accounts));
+  const fiscalReviewActionsPath = `${internalNfeValidityPath}?reviewActions=1`;
+  const fiscalReviewActions = await get(fiscalReviewActionsPath, controller);
+  assert.deepEqual(fiscalReviewActions.reviewActions, {
+    confirm: { allowed: false, blocker: 'NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED' },
+    reject: { allowed: true, blocker: null },
+  });
+  assert.deepEqual(await get(`${fiscalReviewActionsPath}&download=1`, controller), fiscalReviewActions);
   assert.equal(nfeDossierAfterRetest.comparison.current.revision, nfeDossierAfterRetest.internalTest.current.purchaseRevision);
   const detailedNfeValidity = await get(`${internalNfeValidityPath}?detail=1&download=1`, accounts);
   assert.equal(detailedNfeValidity.status, 'OUTDATED');

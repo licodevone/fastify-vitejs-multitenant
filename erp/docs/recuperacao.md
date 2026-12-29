@@ -62,6 +62,15 @@ pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -ArtifactVolume erp-pitr-pilot
 
 O objeto `artifactStorage` do JSON identifica o modo de armazenamento, o driver, o diretório e a retenção. Use `retainedVolume` e `directory` para localizar os artefatos preservados. `retainedVolume` tem valor nulo para os ensaios com volume temporário. `files.backup` e `files.wal` mostram a contagem de arquivos regulares (`files`) e a soma dos seus tamanhos lógicos em bytes (`logicalBytes`), medidas no volume somente leitura depois da conferência. Esses valores permitem comparar o tamanho do conjunto entre ensaios. `physicalIndependence` permanece `not-verified`. A equipe de infraestrutura deve confirmar e documentar o domínio de falha e a disponibilidade do armazenamento separado ao simular a perda da origem.
 
+Para repetir a conferência a partir dos mesmos artefatos, informe o volume e o diretório do relatório original. A execução inicia somente o contêiner de recuperação, abre o volume em leitura e obtém o volume sintético e a quantidade de migrações dos metadados gravados na origem. O relatório marca `runMode: replay-retained` e `sourcePhaseMs: null`. O novo resultado permite conferir o ponto de restauração, os estados operacionais e o inventário dos arquivos retidos.
+
+```powershell
+$evidencia = Get-Content ./pitr-piloto.json -Raw | ConvertFrom-Json
+pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -ArtifactVolume $evidencia.artifactStorage.retainedVolume -ReplayRunId $evidencia.artifactStorage.directory -ReportPath ./pitr-reexecucao.json
+```
+
+A reexecução exige os metadados produzidos pelo script com suporte a `-ReplayRunId`. Selecione artefatos gerados para o ensaio sintético correspondente. A verificação usa os critérios da versão do script em execução.
+
 A CI do ERP repete o ensaio com 25.000 produtos sintéticos em um trabalho próprio para mudanças que acionam o workflow. A execução registra a quantidade de migrações, o ponto de restauração, o segmento WAL e os estados conferidos no log. A execução aprovada publica o JSON no artefato `erp-pitr`, com retenção de 30 dias. Qualquer divergência ou ausência do relatório reprova o trabalho de recuperação.
 
 O comando local usa 1.000 produtos sintéticos por padrão em uma empresa separada. Use `-SyntheticProductCount` entre 0 e 100.000. O valor `0` executa apenas os cenários funcionais. Cada produto recebe uma posição e um movimento no backup. Um segundo movimento entra no WAL antes do ponto de restauração e um terceiro depois. O script exige três movimentos por produto e saldo de duas unidades na origem, e dois movimentos e saldo de três unidades por produto na recuperação. Também verifica a consistência entre o saldo e os movimentos de cada posição.

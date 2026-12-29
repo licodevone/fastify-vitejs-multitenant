@@ -338,11 +338,41 @@ function requireValidityDetail(detail) {
   }
 }
 
-export async function readIncomingNfeInternalTestValidity(db, actor, id, { detail } = {}) {
+const internalReviewErrors = {
+  NFE_INTERNAL_TEST_REVIEW_DENIED: [403, 'Somente a controladoria pode emitir o parecer.'],
+  NFE_INTERNAL_TEST_REVIEW_NOT_LATEST: [409, 'O parecer deve se referir ao último ensaio registrado.'],
+  NFE_INTERNAL_TEST_REVIEW_SEGREGATION: [403, 'O parecer exige um revisor diferente de quem registrou o ensaio.'],
+  NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED: [409, 'A confirmação exige ensaio aprovado e vigente.'],
+  NFE_INTERNAL_TEST_ALREADY_REVIEWED: [409, 'O ensaio já recebeu um parecer.'],
+};
+
+function internalReviewBlocker(actor, validity, testId, decision) {
+  if (actor.role !== 'controller') return 'NFE_INTERNAL_TEST_REVIEW_DENIED';
+  if (!validity.latest || validity.latest.id !== testId) return 'NFE_INTERNAL_TEST_REVIEW_NOT_LATEST';
+  if (validity.latest.recordedBy === actor.id) return 'NFE_INTERNAL_TEST_REVIEW_SEGREGATION';
+  if (decision === 'confirm' && validity.status !== 'CURRENT_PASSED') return 'NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED';
+  return validity.review ? 'NFE_INTERNAL_TEST_ALREADY_REVIEWED' : null;
+}
+
+function rejectInternalReview(code) {
+  const [status, message] = internalReviewErrors[code];
+  fail(status, message, code);
+}
+
+export async function readIncomingNfeInternalTestValidity(db, actor, id, { detail, reviewActions } = {}) {
   requireRole(actor);
   requireValidityDetail(detail);
+  if (reviewActions !== undefined && reviewActions !== '1') {
+    fail(400, 'Use reviewActions=1 para detalhar as opções de parecer.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_ACTIONS');
+  }
   const current = await readIncomingNfeHomologationReadiness(db, actor, id);
-  return summarizeIncomingNfeInternalTestValidity(db, current, detail === '1');
+  const validity = await summarizeIncomingNfeInternalTestValidity(db, current, detail === '1');
+  if (reviewActions === undefined) return validity;
+  const actions = Object.fromEntries(['confirm', 'reject'].map(decision => {
+    const blocker = internalReviewBlocker(actor, validity, validity.latest?.id, decision);
+    return [decision, { allowed: blocker === null, blocker }];
+  }));
+  return { ...validity, reviewActions: actions };
 }
 
 async function summarizeIncomingNfeInternalTestValidity(db, current, includeChanges) {
@@ -368,26 +398,19 @@ async function summarizeIncomingNfeInternalTestValidity(db, current, includeChan
 
 export async function reviewIncomingNfeInternalTest(db, actor, documentId, testId, { decision, reason } = {}) {
   requireRole(actor);
-  if (actor.role !== 'controller') fail(403, 'Somente a controladoria pode emitir o parecer.', 'NFE_INTERNAL_TEST_REVIEW_DENIED');
+  if (actor.role !== 'controller') rejectInternalReview('NFE_INTERNAL_TEST_REVIEW_DENIED');
   checkId(testId);
   const justification = typeof reason === 'string' ? reason.trim() : '';
   if (!['confirm', 'reject'].includes(decision) || !justification || justification.length > 400 || /[\u0000-\u001f\u007f]/.test(justification)) {
     fail(400, 'Informe a decisão e uma justificativa em uma linha, com até 400 caracteres.', 'INVALID_NFE_INTERNAL_TEST_REVIEW');
   }
   const validity = await readIncomingNfeInternalTestValidity(db, actor, documentId);
-  if (validity.latest?.id !== testId.toLowerCase()) {
-    fail(409, 'O parecer deve se referir ao último ensaio registrado.', 'NFE_INTERNAL_TEST_REVIEW_NOT_LATEST');
-  }
-  if (validity.latest.recordedBy === actor.id) {
-    fail(403, 'O parecer exige um revisor diferente de quem registrou o ensaio.', 'NFE_INTERNAL_TEST_REVIEW_SEGREGATION');
-  }
-  if (decision === 'confirm' && validity.status !== 'CURRENT_PASSED') {
-    fail(409, 'A confirmação exige ensaio aprovado e vigente.', 'NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED');
-  }
+  const blocker = internalReviewBlocker(actor, validity, testId.toLowerCase(), decision);
+  if (blocker) rejectInternalReview(blocker);
   const { rows: [review] } = await db.query(`INSERT INTO erp_incoming_nfe_internal_test_review (test_id, decision, reason, reviewed_by)
     VALUES ($1, $2, $3, $4) ON CONFLICT (test_id) DO NOTHING RETURNING ${internalReviewFields}`,
   [validity.latest.id, decision, justification, actor.id]);
-  if (!review) fail(409, 'O ensaio já recebeu um parecer.', 'NFE_INTERNAL_TEST_ALREADY_REVIEWED');
+  if (!review) rejectInternalReview('NFE_INTERNAL_TEST_ALREADY_REVIEWED');
   return { schemaVersion: 1, documentId: validity.documentId, testId: validity.latest.id, verification: 'unverified', review };
 }
 

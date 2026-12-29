@@ -195,23 +195,27 @@ export async function applyPurchasePaymentRule(client, actor, purchase) {
   payment.paymentRuleId = rule.id;
 }
 
-function comparePaymentPosting(snapshot, ledger, paymentId, currency, reversalOf) {
+function comparePaymentPosting(snapshot, ledger, paymentId, currency, reversalOf, detailed) {
   const recordedLines = (snapshot?.lines ?? []).map(({ account, debitMinor, creditMinor }) =>
     ({ account, debitMinor: String(debitMinor), creditMinor: String(creditMinor) }));
   const postedLines = ledger?.lines ?? [];
   const sameLines = recordedLines.length === postedLines.length && postedLines.every((line, index) =>
     line.account === recordedLines[index].account && line.debitMinor === recordedLines[index].debitMinor
       && line.creditMinor === recordedLines[index].creditMinor);
-  const sameMetadata = ledger?.sourceType === 'payment' && ledger.sourceReference === paymentId
-    && ledger.currency === currency && ledger.reversalOf === reversalOf
-    && snapshot?.sourceType === 'payment' && snapshot.sourceId === paymentId && snapshot.currency === currency
-    && (snapshot.reversalOf ?? null) === reversalOf && Date.parse(ledger.occurredAt) === Date.parse(snapshot.occurredAt);
-  const status = !snapshot ? 'MISSING_JOURNAL' : !ledger ? 'MISSING_ENTRY' : sameLines && sameMetadata ? 'MATCHED' : 'DIVERGENT';
+  const differences = snapshot && ledger ? [
+    ['sourceType', ledger.sourceType !== 'payment' || snapshot.sourceType !== 'payment'],
+    ['sourceReference', ledger.sourceReference !== paymentId || snapshot.sourceId !== paymentId],
+    ['currency', ledger.currency !== currency || snapshot.currency !== currency],
+    ['reversalOf', ledger.reversalOf !== reversalOf || (snapshot.reversalOf ?? null) !== reversalOf],
+    ['occurredAt', Date.parse(ledger.occurredAt) !== Date.parse(snapshot.occurredAt)],
+    ['lines', !sameLines],
+  ].filter(([, different]) => different).map(([field]) => field) : [];
+  const status = !snapshot ? 'MISSING_JOURNAL' : !ledger ? 'MISSING_ENTRY' : differences.length ? 'DIVERGENT' : 'MATCHED';
   return { status, journalId: snapshot?.id ?? null, ledgerEntryId: ledger?.id ?? null, period: ledger?.period ?? null,
-    recordedLines, postedLines };
+    recordedLines, postedLines, ...(detailed ? { differences } : {}) };
 }
 
-export async function reportPurchasePaymentRuleApplications(db, actor, orderId, { before } = {}) {
+export async function reportPurchasePaymentRuleApplications(db, actor, orderId, { before, detail } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if (typeof orderId !== 'string' || !uuid.test(orderId)) {
     fail(404, 'Pedido de compra não encontrado na filial.', 'PURCHASE_PAYMENT_RULE_APPLICATION_ORDER_NOT_FOUND');
@@ -219,6 +223,9 @@ export async function reportPurchasePaymentRuleApplications(db, actor, orderId, 
   if (before !== undefined && (typeof before !== 'string' || !/^[1-9][0-9]{0,15}$/.test(before)
     || !Number.isSafeInteger(Number(before)))) {
     fail(400, 'Use o cursor recebido na consulta anterior.', 'INVALID_PURCHASE_PAYMENT_RULE_APPLICATION_CURSOR');
+  }
+  if (detail !== undefined && detail !== '1') {
+    fail(400, 'Use detail=1 para incluir os campos contábeis divergentes.', 'INVALID_PURCHASE_PAYMENT_RULE_APPLICATION_DETAIL');
   }
   const size = 50;
   const { rows: [report] } = await db.query(`WITH purchase AS (
@@ -258,11 +265,11 @@ export async function reportPurchasePaymentRuleApplications(db, actor, orderId, 
   if (!report) fail(404, 'Pedido de compra não encontrado na filial.', 'PURCHASE_PAYMENT_RULE_APPLICATION_ORDER_NOT_FOUND');
   const entries = report.entries.slice(0, size).map(({ postings, position, ...payment }) => {
     const [original, reversed] = postings;
-    const posting = comparePaymentPosting(original.journal, original.ledger, payment.paymentId, payment.currency, null);
+    const posting = comparePaymentPosting(original.journal, original.ledger, payment.paymentId, payment.currency, null, detail === '1');
     const reversal = payment.paymentStatus !== 'REVERSED' ? null : comparePaymentPosting(
-      reversed.journal, reversed.ledger, payment.paymentId, payment.currency, posting.journalId);
+      reversed.journal, reversed.ledger, payment.paymentId, payment.currency, posting.journalId, detail === '1');
     return { ...payment, posting, reversal };
   });
-  return { schemaVersion: 1, orderId: report.orderId, entries,
+  return { schemaVersion: 1, orderId: report.orderId, entries, ...(detail === undefined ? {} : { detail }),
     nextBefore: report.entries.length > size ? String(report.entries[size - 1].position) : null };
 }

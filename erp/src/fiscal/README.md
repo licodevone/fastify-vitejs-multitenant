@@ -56,6 +56,8 @@ O painel consulta com `triage=1` e mostra a próxima ação interna por pré-ent
 
 No dossiê `/homologation-dossier`, `handoff=1` inclui a próxima ação interna, as verificações que bloqueiam o encaminhamento e as evidências externas pendentes. O painel oferece essa consulta e o download. A etapa `EXTERNAL_VALIDATION_PENDING` exige um ensaio vigente aprovado e confirmado por parecer independente. O dossiê conserva `verification: "unverified"`.
 
+Na consulta de vigência `/internal-tests/validity`, `reviewActions=1` detalha as opções de confirmação e rejeição do painel e da exportação JSON para o perfil autenticado. Cada opção indica se está disponível e o código de bloqueio aplicável ao último ensaio. A confirmação exige ensaio aprovado vigente. A consulta e o comando conferem perfil, segregação do autor e existência de parecer com os mesmos critérios.
+
 Na cobertura `/internal-test-coverage`, `reviewedFrom` e `reviewedTo` detalham as pré-entradas cujo último ensaio, na data de corte, teve parecer em um intervalo inclusivo em UTC. O painel e o JSON preservam as datas e `detail.filteredCount` antes do cursor. Os resumos continuam abrangendo o recorte de importação e a data de corte.
 
 Use `purchaseId` para restringir a fila a um pedido da filial. Cada pré-entrada traz em `blockers` os códigos das verificações atuais pendentes. O campo `blockersByCheck` conta quantas pré-entradas da página apresentam cada pendência. Uma pré-entrada pode contribuir para mais de uma contagem.

@@ -210,8 +210,12 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
     const document = divergent.payments.at(-1);
     const journal = divergent.journal.find(row => row.id === document.journalId);
     journal.lines[1].account = 'BANK';
+    journal.sourceId = 'OUTRO-PAGAMENTO';
     await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [orderId, divergent]);
-    assert.equal((await reportPurchasePaymentRuleApplications(client, actor, orderId)).entries[0].posting.status, 'DIVERGENT');
+    const detailed = await reportPurchasePaymentRuleApplications(client, actor, orderId, { detail: '1' });
+    assert.equal(detailed.entries[0].posting.status, 'DIVERGENT');
+    assert.deepEqual(detailed.entries[0].posting.differences, ['sourceReference', 'lines']);
+    assert.deepEqual(detailed.entries[0].reversal.differences, []);
     journal.id = document.journalId = 'AUSENTE-NO-RAZAO';
     await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [orderId, divergent]);
     assert.equal((await reportPurchasePaymentRuleApplications(client, actor, orderId)).entries[0].posting.status, 'MISSING_ENTRY');
@@ -221,6 +225,8 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
     await client.query('ROLLBACK TO SAVEPOINT audit_purchase_payment');
   });
   assert.deepEqual((await reportPurchasePaymentRuleApplications(db, actor, orderId, { before: '1' })).entries, []);
+  await assert.rejects(reportPurchasePaymentRuleApplications(db, actor, orderId, { detail: '0' }),
+    { code: 'INVALID_PURCHASE_PAYMENT_RULE_APPLICATION_DETAIL' });
   await assert.rejects(reportPurchasePaymentRuleApplications(db, { ...actor, branchId: 'other' }, orderId),
     { code: 'PURCHASE_PAYMENT_RULE_APPLICATION_ORDER_NOT_FOUND' });
   await assert.rejects(reportPurchasePaymentRuleApplications(db, { ...actor, role: 'treasury' }, orderId),

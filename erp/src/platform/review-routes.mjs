@@ -85,7 +85,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   app.get(`${bankEvidencePath}/:id/comparison`, async (request, reply) => {
     const actor = requireActor(request);
-    const comparison = await transaction(pool, client => compareBankBalanceEvidence(client, actor, request.params.id), { consistentSnapshot: true });
+    const comparison = await transaction(pool, client => compareBankBalanceEvidence(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-evidencia-saldo.json"');
     return reply.header('Cache-Control', 'private, no-store').send(comparison);
   });

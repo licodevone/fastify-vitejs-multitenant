@@ -5400,10 +5400,13 @@ function renderPurchasePaymentRuleApplications() {
   form.append(field("orderId", "UUID do pedido de compra", { maxLength: 36 }), submit);
   const statuses = { MATCHED: "Confere", DIVERGENT: "Divergente", MISSING_JOURNAL: "Diário ausente", MISSING_ENTRY: "Partida ausente" };
   const paymentStatuses = { RECORDED: "Registrado", RECONCILED: "Conciliado", REVERSED: "Estornado" };
+  const mismatchLabels = { sourceType: "Tipo de origem", sourceReference: "Referência de origem", currency: "Moeda",
+    reversalOf: "Vínculo de estorno", occurredAt: "Data e hora da ocorrência", lines: "Partidas" };
   function postingDetails(entry) {
     const details = element("details");
     details.append(element("summary", statuses[entry.status]));
     if (entry.ledgerEntryId) details.append(element("p", `Partida ${entry.ledgerEntryId} · competência ${entry.period}`));
+    if (entry.differences?.length) details.append(element("p", `Campos divergentes · ${entry.differences.map(field => mismatchLabels[field]).join(" · ")}`));
     const amounts = [["Diário", entry.recordedLines], ["Razão", entry.postedLines]].flatMap(([source, lines]) =>
       lines.map(line => [source, line.account, line.debitMinor, line.creditMinor]));
     if (amounts.length) details.append(makeTable(["Origem", "Conta", "Débito em unidades mínimas", "Crédito em unidades mínimas"], amounts));
@@ -5414,7 +5417,7 @@ function renderPurchasePaymentRuleApplications() {
     submit.disabled = true;
     output.textContent = "Conferindo pagamentos…";
     const path = `/api/accounting/purchases/${encodeURIComponent(orderId)}/payment-rule-applications`;
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ detail: "1" });
     if (before) params.set("before", before);
     try {
       const report = await api(`${path}?${params}`);
@@ -7844,6 +7847,11 @@ function renderIncomingNfeInternalTests(path) {
   let base = null;
   let currentCutoff = null;
   let comparisonVersion = 0;
+  const reviewBlockers = {
+    NFE_INTERNAL_TEST_REVIEW_DENIED: "Somente a controladoria pode emitir o parecer.",
+    NFE_INTERNAL_TEST_REVIEW_SEGREGATION: "O parecer precisa ser emitido por outra pessoa da controladoria.",
+    NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED: "A confirmação exige ensaio aprovado e vigente.",
+  };
   function selectBase(record) {
     base = record;
     comparisonVersion += 1;
@@ -7899,7 +7907,7 @@ function renderIncomingNfeInternalTests(path) {
     try {
       const query = new URLSearchParams(filters);
       if (cursor) query.set("cursor", cursor);
-      const [page, validity] = await Promise.all([api(`${path}?${query}`), api(`${path}/validity?detail=1`)]);
+      const [page, validity] = await Promise.all([api(`${path}?${query}`), api(`${path}/validity?detail=1&reviewActions=1`)]);
       const cutoff = page.filters?.asOf ?? null;
       if (cutoff !== currentCutoff) {
         currentCutoff = cutoff;
@@ -7912,7 +7920,7 @@ function renderIncomingNfeInternalTests(path) {
       query.set("download", "1");
       download.href = `${path}?${query}`;
       const validityDownload = element("a", "Baixar vigência em JSON", "secondary");
-      validityDownload.href = `${path}/validity?detail=1&download=1`;
+      validityDownload.href = `${path}/validity?detail=1&reviewActions=1&download=1`;
       const validityLabel = validity.latest
         ? `${incomingNfeTestStatuses[validity.status]} · ${validity.latest.reference}` : incomingNfeTestStatuses[validity.status];
       output.replaceChildren(element("p", `Vigência atual · ${validityLabel}`),
@@ -7930,15 +7938,19 @@ function renderIncomingNfeInternalTests(path) {
               : "—", actions];
         }))
         : element("p", "Nenhum ensaio interno corresponde aos filtros."), download);
-      if (!query.has("asOf") && validity.latest && !validity.review && state.actor.role === "controller"
-        && validity.latest.recordedBy !== state.actor.id) {
-        const choices = [["reject", "Rejeitar revisão interna"]];
-        if (validity.status === "CURRENT_PASSED") choices.unshift(["confirm", "Confirmar resultado interno"]);
-        validityDownload.before(button("Emitir parecer sobre o último ensaio", () => openOperationalForm("Parecer interno do ensaio",
-          `${path}/${encodeURIComponent(validity.latest.id)}/review`, [
-            { name: "decision", label: "Decisão", options: { choices } },
-            { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
-          ])));
+      if (!query.has("asOf") && validity.latest && !validity.review) {
+        const actions = validity.reviewActions;
+        const choices = [["confirm", "Confirmar resultado interno"], ["reject", "Rejeitar revisão interna"]]
+          .filter(([decision]) => actions[decision].allowed);
+        const blocker = reviewBlockers[actions.confirm.blocker];
+        if (blocker) validityDownload.before(element("p", blocker));
+        if (choices.length) {
+          validityDownload.before(button("Emitir parecer sobre o último ensaio", () => openOperationalForm("Parecer interno do ensaio",
+            `${path}/${encodeURIComponent(validity.latest.id)}/review`, [
+              { name: "decision", label: "Decisão", options: { choices } },
+              { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+            ])));
+        }
       }
       if (page.outcomeSummary) validityDownload.after(element("p",
         `${page.outcomeSummary.passed} aprovado(s) e ${page.outcomeSummary.failed} reprovado(s) no período, antes dos filtros de resultado e situação do parecer.`));

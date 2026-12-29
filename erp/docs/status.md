@@ -453,6 +453,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. O diagnóstico de aceite explica os bloqueios específicos do perfil autenticado e preserva os critérios do comando de registro.
 - Vendas. A conferência da fatura mostra as partidas ausentes, excedentes ou divergentes de conta, débito ou crédito pelo número da linha.
 
+- Contabilidade. A conferência de pagamentos de compras identifica os campos que divergem entre diário e razão, no pagamento e no estorno.
+- Tesouraria. A comparação da evidência de saldo identifica datas sem conferência de movimentos e divergências que bloqueiam a aprovação.
+- Fiscal. A vigência do ensaio de NF-e informa se o perfil pode confirmar ou rejeitar e explica os bloqueios de cada decisão.
+- Recuperação. O ensaio PITR pode repetir a restauração de um volume retido em modo somente leitura, usando a evidência da origem já registrada.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

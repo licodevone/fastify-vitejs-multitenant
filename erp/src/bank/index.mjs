@@ -572,13 +572,26 @@ export async function createBankBalanceEvidence(client, actor, { sourceReference
   return getBankBalanceEvidence(client, actor, id);
 }
 
-function balanceEvidenceReady(report) {
+function balanceEvidenceAssessment(report) {
   const datesCovered = new Set(report.checkpoints.filter(row => row.movements).map(row => row.date));
-  return report.status === 'CONSISTENT' && report.checkpointSummary.divergent === 0 && report.movementSummary?.divergent === 0
-    && report.dailyBalances.every(row => datesCovered.has(row.postedOn));
+  const missingMovementDates = report.dailyBalances.map(row => row.postedOn).filter(date => !datesCovered.has(date));
+  return {
+    ready: report.status === 'CONSISTENT' && report.checkpointSummary.divergent === 0 && report.movementSummary?.divergent === 0
+      && missingMovementDates.length === 0,
+    closingStatus: report.status,
+    missingMovementDates,
+    divergentClosingDates: report.checkpoints.filter(row => row.status === 'DIVERGENT').map(row => row.date),
+    divergentMovementDates: report.checkpoints.filter(row => row.movements?.status === 'DIVERGENT').map(row => row.date),
+  };
 }
 
-async function compareRecordedBankBalance(client, actor, report) {
+function balanceEvidenceApprovalBlocker(recordedReady, movementsChanged, currentReady) {
+  if (!recordedReady) return 'BANK_BALANCE_EVIDENCE_NOT_READY';
+  if (movementsChanged || !currentReady) return 'BANK_BALANCE_EVIDENCE_OUTDATED';
+  return null;
+}
+
+async function compareRecordedBankBalance(client, actor, report, includeApprovalDetail = false) {
   const { accountCode, currency, from, to, openingMinor, declaredClosingMinor, checkpoints } = report;
   const current = await compareBankStatementClosingBalances(client, actor, { accountCode, currency, from, to, openingMinor,
     declaredClosingMinor, checkpoints: checkpoints.map(({ date, declaredClosingMinor: closingMinor, movements }) => ({
@@ -599,15 +612,22 @@ async function compareRecordedBankBalance(client, actor, report) {
     if (movementsChanged || reconciliationChanged) changes.push({ date, movementsChanged, reconciliationChanged, recorded, current: live });
   }
   const movementsChanged = changes.some(row => row.movementsChanged);
+  const recorded = balanceEvidenceAssessment(report);
+  const live = balanceEvidenceAssessment(current);
   return { status: movementsChanged ? 'OUTDATED' : 'CURRENT', changes,
     recordedClosingMinor: report.calculatedClosingMinor, currentClosingMinor: current.calculatedClosingMinor,
-    recordedReady: balanceEvidenceReady(report), currentReady: balanceEvidenceReady(current) };
+    recordedReady: recorded.ready, currentReady: live.ready,
+    ...(includeApprovalDetail ? { approvalDetail: { recorded, current: live,
+      evidenceBlocker: balanceEvidenceApprovalBlocker(recorded.ready, movementsChanged, live.ready) } } : {}) };
 }
 
-export async function compareBankBalanceEvidence(client, actor, id) {
+export async function compareBankBalanceEvidence(client, actor, id, { approvalDetail } = {}) {
   const evidence = await getBankBalanceEvidence(client, actor, id);
+  if (approvalDetail !== undefined && approvalDetail !== '1') {
+    fail(400, 'Use approvalDetail=1 para consultar os critérios da evidência de saldo.', 'INVALID_BANK_BALANCE_EVIDENCE_APPROVAL_DETAIL');
+  }
   return { schemaVersion: 1, evidenceId: evidence.id, accountCode: evidence.accountCode, currency: evidence.currency,
-    from: evidence.from, to: evidence.to, ...await compareRecordedBankBalance(client, actor, evidence.report) };
+    from: evidence.from, to: evidence.to, ...await compareRecordedBankBalance(client, actor, evidence.report, approvalDetail === '1') };
 }
 
 export async function reviewBankBalanceEvidence(client, actor, id, { decision, reason } = {}) {
@@ -618,12 +638,12 @@ export async function reviewBankBalanceEvidence(client, actor, id, { decision, r
   if (evidence.createdBy === actor.id) fail(403, 'A evidência exige outro responsável pela revisão.', 'BANK_BALANCE_EVIDENCE_SEGREGATION');
   if (evidence.decision) fail(409, 'A evidência já recebeu um parecer.', 'BANK_BALANCE_EVIDENCE_REVIEWED');
   if (decision === 'approve') {
-    if (!balanceEvidenceReady(evidence.report)) {
+    if (!balanceEvidenceAssessment(evidence.report).ready) {
       fail(409, 'A aprovação exige saldos consistentes e créditos e débitos conferidos para todos os dias com lançamentos.',
         'BANK_BALANCE_EVIDENCE_NOT_READY');
     }
     const comparison = await compareRecordedBankBalance(client, actor, evidence.report);
-    if (comparison.status === 'OUTDATED' || !comparison.currentReady) {
+    if (balanceEvidenceApprovalBlocker(comparison.recordedReady, comparison.status === 'OUTDATED', comparison.currentReady)) {
       fail(409, 'Os lançamentos do período mudaram desde o registro da evidência.', 'BANK_BALANCE_EVIDENCE_OUTDATED');
     }
   }

@@ -313,12 +313,27 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(awaitingReview.pageActions.REQUEST_REVIEW, 1);
     const reviewer = { ...actor, id: 'fiscal-controller', role: 'controller' };
     const reviewInput = { decision: 'confirm', reason: 'Resultado interno conferido' };
+    const reviewSelection = { reviewActions: '1' };
+    const reviewChoices = async (profile, documentId = declared.id) =>
+      (await readIncomingNfeInternalTestValidity(db, profile, documentId, reviewSelection)).reviewActions;
+    const blocked = blocker => ({ allowed: false, blocker });
+    const permitted = { allowed: true, blocker: null };
+    const denied = blocked('NFE_INTERNAL_TEST_REVIEW_DENIED');
+    assert.deepEqual(await reviewChoices(actor), { confirm: denied, reject: denied });
+    const segregated = blocked('NFE_INTERNAL_TEST_REVIEW_SEGREGATION');
+    assert.deepEqual(await reviewChoices({ ...reviewer, id: actor.id }), { confirm: segregated, reject: segregated });
+    assert.deepEqual(await reviewChoices(reviewer), { confirm: permitted, reject: permitted });
+    await assert.rejects(readIncomingNfeInternalTestValidity(db, reviewer, declared.id, { reviewActions: '0' }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_REVIEW_ACTIONS' });
+    await assert.rejects(reviewChoices({ ...reviewer, branchId: other.branchId }), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(reviewIncomingNfeInternalTest(db, actor, declared.id, firstRun.id, reviewInput),
       { code: 'NFE_INTERNAL_TEST_REVIEW_DENIED' });
     await assert.rejects(reviewIncomingNfeInternalTest(db, { ...reviewer, id: actor.id }, declared.id, firstRun.id, reviewInput),
       { code: 'NFE_INTERNAL_TEST_REVIEW_SEGREGATION' });
     const { review: internalReview } = await reviewIncomingNfeInternalTest(db, reviewer, declared.id, firstRun.id, reviewInput);
     assert.deepEqual((await readIncomingNfeInternalTestValidity(db, actor, declared.id)).review, internalReview);
+    const alreadyReviewed = blocked('NFE_INTERNAL_TEST_ALREADY_REVIEWED');
+    assert.deepEqual(await reviewChoices(reviewer), { confirm: alreadyReviewed, reject: alreadyReviewed });
     const confirmedHandoff = await readIncomingNfeHomologationDossier(db, actor, declared.id, { handoff: '1' });
     assert.equal(confirmedHandoff.verification, 'unverified');
     assert.deepEqual(confirmedHandoff.handoff, { stage: 'EXTERNAL_VALIDATION_PENDING', internalAction: 'INTERNAL_REVIEW_CONFIRMED',
@@ -346,6 +361,9 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal((await readIncomingNfeInternalTestCoverage(db, actor)).passedCount, '1');
     const { record: failedRun } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-002', outcome: 'FAILED' });
     assert.equal(failedRun.outcome, 'FAILED');
+    assert.deepEqual(await reviewChoices(reviewer), {
+      confirm: blocked('NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED'), reject: permitted,
+    });
     const retestHandoff = await readIncomingNfeHomologationDossier(db, actor, declared.id, { handoff: '1' });
     assert.equal(retestHandoff.handoff.stage, 'INTERNAL_ACTION_PENDING');
     assert.equal(retestHandoff.handoff.internalAction, 'RETEST');
